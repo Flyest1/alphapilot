@@ -1,4 +1,4 @@
-from copy import deepcopy
+from uuid import UUID
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -50,7 +50,7 @@ def test_supabase_report_list_avoids_heavy_snapshot_projection_and_keeps_all_pag
             "content": {"asset_strategies": []},
             "ai_generation": {"mode": "technical_only"},
         }
-        for index in range(3)
+        for index in reversed(range(3))
     ]
 
     def handle(request):
@@ -75,17 +75,55 @@ def test_supabase_report_list_avoids_heavy_snapshot_projection_and_keeps_all_pag
             "created_at",
             "ai_generation:report_inputs->ai_generation",
         }
-        offset = int(request.url.params.get("offset", 0))
+        assert request.url.params["order"] == "created_at.desc,id.desc"
+        cursor = request.url.params.get("or")
+        remaining = rows
+        if cursor:
+            row_id = cursor.split("id.lt.")[1].rstrip(")")
+            assert (
+                cursor == f"(created_at.lt.2026-11-13,and(created_at.eq.2026-11-13,id.lt.{row_id}))"
+            )
+            remaining = [row for row in rows if row["id"] < row_id]
         # A server-side row cap below the requested page size must not hide history.
-        return httpx.Response(200, json=deepcopy(rows[offset : offset + 2]))
+        return httpx.Response(200, json=remaining[:2])
 
     with httpx.Client(transport=httpx.MockTransport(handle)) as http_client:
         postgrest = SyncPostgrestClient("https://example.test/rest/v1", http_client=http_client)
         repository = SupabaseRepository(client=SimpleNamespace(table=postgrest.from_))
         result = repository.list_reports()
 
-    assert [row["id"] for row in result] == ["0", "1", "2"]
+    assert [row["id"] for row in result] == ["2", "1", "0"]
     assert all(
         row["report_inputs"] == {"ai_generation": {"mode": "technical_only"}} for row in result
     )
     assert all("ai_generation" not in row for row in result)
+
+
+def test_history_pages_use_market_and_stable_cursor_while_new_reports_arrive():
+    repository = InMemoryRepository()
+    stamp = "2026-11-13T00:00:00+00:00"
+
+    def add(index, market):
+        return repository.create_report(
+            {"id": str(UUID(int=index)), "report_type": market, "created_at": stamp}
+        )
+
+    for index in range(1, 6):
+        add(index, "domestic" if index != 3 else "global")
+    client = TestClient(create_app(repository=repository))
+    client.headers.update({"Authorization": "Bearer test-api-token"})
+    market = {"report_type": "domestic"}
+    history = client.get("/api/reports", params=market).json()
+    first = client.get("/api/reports", params={**market, "limit": 2}).json()
+    cursor = {"before_at": stamp, "before_id": first[-1]["id"]}
+    add(6, "domestic")
+    second = client.get("/api/reports", params={**market, **cursor, "limit": 2}).json()
+    assert first + second == history
+    assert [row["id"] for row in history] == [str(UUID(int=i)) for i in (5, 4, 2, 1)]
+    for invalid in [
+        {"before_at": stamp},
+        {"before_id": first[0]["id"]},
+        {**cursor, "before_at": "2026-11-13T00:00:00"},
+        {"limit": 0},
+    ]:
+        assert client.get("/api/reports", params=invalid).status_code == 422

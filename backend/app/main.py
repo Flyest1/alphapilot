@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import (
@@ -190,6 +191,7 @@ def create_app(repository: Repository | None = None) -> FastAPI:
     app.state.advisory_dispatcher = AdvisoryDispatcher(advisory_pipeline.handlers())
 
     origins = _frontend_origins(env.frontend_origin)
+    app.add_middleware(GZipMiddleware, minimum_size=4096, compresslevel=1)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,

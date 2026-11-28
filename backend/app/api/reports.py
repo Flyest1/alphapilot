@@ -1,10 +1,16 @@
+from datetime import datetime
+from itertools import chain
+import json
 import logging
-from typing import Any
+from typing import Annotated, Any, Literal
+from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
+
+from fastapi.responses import StreamingResponse
 
 from app.api.dependencies import get_repository
-from app.db.supabase_client import Repository
+from app.db.supabase_client import Repository, iter_report_pages
 from app.services.notification_service import NotificationService
 from app.services.report_job_service import ReportGenerationLockTimeout
 from app.services.report_service import ReportService
@@ -224,9 +230,32 @@ def get_latest_reports(repository: Repository = Depends(get_repository)) -> dict
     }
 
 
-@router.get("")
-def list_reports(repository: Repository = Depends(get_repository)) -> list[dict]:
-    return repository.list_reports()
+@router.get("", response_model=list[dict])
+def list_reports(
+    repository: Repository = Depends(get_repository),
+    report_type: Literal["domestic", "global"] | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] | None = None,
+    before_at: datetime | None = None,
+    before_id: UUID | None = None,
+):
+    if (before_at is None) != (before_id is None) or (before_at and before_at.tzinfo is None):
+        raise HTTPException(422, "Provide both a timezone-aware before_at and before_id")
+    cursor = (before_at.isoformat(), str(before_id)) if before_at else None
+    pages = iter_report_pages(repository, report_type, limit, cursor)
+    first = next(pages, [])
+    if limit is not None:
+        return [row for page in chain([first], pages) for row in page]
+
+    def stream_history():
+        yield b"["
+        separator = ""
+        for page in chain([first], pages):
+            chunk = json.dumps(page, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            yield (separator + chunk[1:-1]).encode()
+            separator = ","
+        yield b"]"
+
+    return StreamingResponse(stream_history(), media_type="application/json")
 
 
 @router.get("/{report_id}")

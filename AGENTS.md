@@ -463,6 +463,9 @@ Report jobs are persisted in Supabase `report_jobs`.
 
 Report history listing retains `id`, `report_type`, `title`, `summary`, `content`, `created_at`,
 and `report_inputs.ai_generation`, without transferring every historical raw input snapshot.
+Optional `report_type` and `limit` (1–100) bound history reads. For older rows pass both
+`before_at` (timezone-aware) and `before_id` from the last row. Ordering is newest first by
+`created_at`, then `id`. Requests without parameters return the complete array.
 The existing report detail and latest-report endpoints retain full `report_inputs`. The frontend
 loads the selected report's detail to preserve historical ticker data-quality information.
 This read-path optimization must not rewrite stored reports or remove historical content/strategies.

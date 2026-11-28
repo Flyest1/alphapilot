@@ -2,6 +2,7 @@ from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from itertools import islice
 from json import dumps
 from threading import RLock
 from typing import Any, Protocol
@@ -58,6 +59,14 @@ class Repository(Protocol):
 
     def upsert_settings(self, data: dict[str, Any]) -> dict[str, Any]: ...
 
+    def report_page(
+        self, report_type: str | None, size: int, before: tuple[str, str] | None
+    ) -> list[dict[str, Any]]: ...
+
+    def recent_report_generations(self, report_type: str, limit: int) -> list[dict[str, Any]]: ...
+
+    def count_reports(self) -> int: ...
+
     def list_reports(self) -> list[dict[str, Any]]: ...
 
     def get_report(self, report_id: str) -> dict[str, Any] | None: ...
@@ -73,6 +82,8 @@ class Repository(Protocol):
     def create_performance_log(self, data: dict[str, Any]) -> dict[str, Any]: ...
 
     def list_performance_logs(self, limit: int | None = None) -> list[dict[str, Any]]: ...
+
+    def performance_log_history(self, limit: int) -> list[dict[str, Any]]: ...
 
     def list_unevaluated_performance_logs(
         self, limit: int | None = None
@@ -179,6 +190,46 @@ def _copy_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 REPORT_LIST_FIELDS = ("id", "report_type", "title", "summary", "content", "created_at")
+
+
+def iter_report_pages(
+    repository: Repository,
+    report_type: str | None = None,
+    limit: int | None = None,
+    before: tuple[str, str] | None = None,
+):
+    # Continue even after short pages: PostgREST may enforce a smaller row cap.
+    remaining = limit
+    while remaining is None or remaining > 0:
+        size = min(remaining, 32) if remaining is not None else 32
+        rows = repository.report_page(report_type, size, before)
+        if not rows:
+            return
+        cursor = (rows[-1]["created_at"], rows[-1]["id"])
+        if cursor == before:
+            raise RuntimeError("Report history cursor failed to advance")
+        before = cursor
+        yield rows
+        if remaining is not None:
+            remaining -= len(rows)
+
+
+def _performance_history_row(row: dict, strategy: dict) -> dict:
+    return {
+        **row,
+        **{
+            key: strategy.get(key)
+            for key in (
+                "report_id",
+                "name",
+                "confidence",
+                "reasoning",
+                "risk",
+                "invalidation_condition",
+            )
+        },
+        "strategy_created_at": strategy.get("created_at"),
+    }
 
 
 def _report_list_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -535,15 +586,30 @@ class InMemoryRepository:
         self.settings["updated_at"] = now
         return deepcopy(self.settings)
 
+    def recent_report_generations(self, report_type: str, limit: int) -> list[dict[str, Any]]:
+        return self.report_page(report_type, limit, None)
+
+    def count_reports(self) -> int:
+        return len(self.reports)
+
+    def report_page(
+        self, report_type: str | None, size: int, before: tuple[str, str] | None
+    ) -> list[dict[str, Any]]:
+        def sort_key(row):
+            return parse_iso_datetime(row["created_at"]), row["id"]
+
+        cursor = (parse_iso_datetime(before[0]), before[1]) if before else None
+        rows = sorted(self.reports.values(), key=sort_key, reverse=True)
+        matches = (
+            row
+            for row in rows
+            if (report_type is None or row.get("report_type") == report_type)
+            and (cursor is None or sort_key(row) < cursor)
+        )
+        return [_report_list_row(row) for row in islice(matches, size)]
+
     def list_reports(self) -> list[dict[str, Any]]:
-        return [
-            _report_list_row(row)
-            for row in sorted(
-                self.reports.values(),
-                key=lambda row: row["created_at"],
-                reverse=True,
-            )
-        ]
+        return self.report_page(None, len(self.reports), None)
 
     def get_report(self, report_id: str) -> dict[str, Any] | None:
         row = self.reports.get(report_id)
@@ -586,6 +652,13 @@ class InMemoryRepository:
         rows = _copy_rows(self.performance_logs.values())
         rows = sorted(rows, key=lambda row: row.get("created_at") or "", reverse=True)
         return rows[:limit] if limit is not None else rows
+
+    def performance_log_history(self, limit: int) -> list[dict[str, Any]]:
+        rows = self.list_performance_logs(limit)
+        return [
+            _performance_history_row(row, self.strategies.get(row.get("strategy_id")) or {})
+            for row in rows
+        ]
 
     def list_unevaluated_performance_logs(self, limit: int | None = None) -> list[dict[str, Any]]:
         rows = [
@@ -1202,13 +1275,46 @@ class SupabaseRepository:
         rows = self._run(builder, {"operation": "upsert_settings"})
         return rows[0]
 
-    def list_reports(self) -> list[dict[str, Any]]:
-        columns = ",".join((*REPORT_LIST_FIELDS, "ai_generation:report_inputs->ai_generation"))
-        builder = self.client.table("reports").select(columns).order("created_at", desc=True)
+    def recent_report_generations(self, report_type: str, limit: int) -> list[dict[str, Any]]:
+        query = (
+            self.client.table("reports")
+            .select(
+                "created_at,ai_generation:report_inputs->ai_generation,"
+                "key_risks:content->key_risks"
+            )
+            .eq("report_type", report_type)
+            .order("created_at", desc=True)
+            .order("id", desc=True)
+            .limit(limit)
+        )
         return [
-            _report_list_row(row)
-            for row in self._run_all_pages(builder, {"operation": "list_reports"})
+            {
+                "created_at": row["created_at"],
+                "report_inputs": {"ai_generation": row["ai_generation"]},
+                "content": {"key_risks": row["key_risks"]},
+            }
+            for row in self._run(query, {"operation": "recent_report_generations"})
         ]
+
+    def count_reports(self) -> int:
+        query = self.client.table("reports").select("id", count="exact", head=True)
+        return int(self._execute(query).count)
+
+    def report_page(
+        self, report_type: str | None, size: int, before: tuple[str, str] | None
+    ) -> list[dict[str, Any]]:
+        columns = ",".join((*REPORT_LIST_FIELDS, "ai_generation:report_inputs->ai_generation"))
+        query = self.client.table("reports").select(columns)
+        if report_type is not None:
+            query = query.eq("report_type", report_type)
+        if before:
+            stamp, row_id = before
+            query = query.or_(f"created_at.lt.{stamp},and(created_at.eq.{stamp},id.lt.{row_id})")
+        query = query.order("created_at", desc=True).order("id", desc=True).limit(size)
+        return [_report_list_row(row) for row in self._run(query, {"operation": "list_reports"})]
+
+    def list_reports(self) -> list[dict[str, Any]]:
+        return [row for page in iter_report_pages(self) for row in page]
 
     def get_report(self, report_id: str) -> dict[str, Any] | None:
         builder = self.client.table("reports").select("*").eq("id", report_id).limit(1)
@@ -1274,6 +1380,22 @@ class SupabaseRepository:
         if limit is not None:
             builder = builder.limit(limit)
         return self._run(builder, {"operation": "list_performance_logs"})
+
+    def performance_log_history(self, limit: int) -> list[dict[str, Any]]:
+        query = (
+            self.client.table("performance_logs")
+            .select(
+                "*,strategy:strategies(report_id,name,confidence,created_at,"
+                "reasoning,risk,invalidation_condition)"
+            )
+            .order("created_at", desc=True)
+            .limit(limit)
+        )
+        history = []
+        for row in self._run(query, {"operation": "performance_log_history"}):
+            strategy = row.pop("strategy") or {}
+            history.append(_performance_history_row(row, strategy))
+        return history
 
     def list_unevaluated_performance_logs(self, limit: int | None = None) -> list[dict[str, Any]]:
         builder = (

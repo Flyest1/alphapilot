@@ -32,20 +32,19 @@ def get_system_status(
         security_warnings.append("API_ACCESS_TOKEN and SCHEDULER_SECRET must be different values.")
 
     assets, asset_error = _safe_database_call(repository.list_assets, "list_assets", [])
-    reports, report_error = _safe_database_call(repository.list_reports, "list_reports", [])
+    report_count, report_error = _safe_database_call(repository.count_reports, "count_reports", 0)
     candidates, candidate_error = _safe_database_call(
         repository.list_candidate_assets, "list_candidate_assets", []
     )
-    domestic_report, domestic_error = _safe_database_call(
-        lambda: repository.get_latest_report("domestic"),
-        "get_latest_domestic_report",
-        None,
+    domestic_rows, domestic_error = _safe_database_call(
+        lambda: repository.recent_report_generations("domestic", 20), "recent_domestic_reports", []
     )
-    global_report, global_error = _safe_database_call(
-        lambda: repository.get_latest_report("global"),
-        "get_latest_global_report",
-        None,
+    global_rows, global_error = _safe_database_call(
+        lambda: repository.recent_report_generations("global", 20), "recent_global_reports", []
     )
+    domestic_report = domestic_rows[0] if domestic_rows else None
+    global_report = global_rows[0] if global_rows else None
+    reports = sorted(domestic_rows + global_rows, key=lambda row: row["created_at"], reverse=True)
     report_jobs, report_job_error = _safe_database_call(
         lambda: repository.list_report_jobs(limit=20),
         "list_report_jobs",
@@ -180,7 +179,7 @@ def get_system_status(
             "active_count": len(active_candidates),
         },
         "reports": {
-            "total_count": len(reports),
+            "total_count": report_count,
             "latest_domestic_created_at": (
                 domestic_report.get("created_at") if domestic_report else None
             ),
