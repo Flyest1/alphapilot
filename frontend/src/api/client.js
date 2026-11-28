@@ -165,6 +165,16 @@ export async function apiRequest(path, options = {}) {
   return data;
 }
 
+// Keep one additional report available for the comparison with the last visible entry.
+export function reportHistoryPath(type, limit, before) {
+  const query = new URLSearchParams({ report_type: type, limit: String(limit) });
+  if (before) {
+    query.set("before_at", before.created_at);
+    query.set("before_id", before.id);
+  }
+  return `/api/reports?${query}`;
+}
+
 export const api = {
   assets: {
     list: () => apiRequest("/api/assets"),
@@ -206,6 +216,7 @@ export const api = {
   reports: {
     latest: () => apiRequest("/api/reports/latest"),
     list: () => apiRequest("/api/reports"),
+    page: (type, limit, before) => apiRequest(reportHistoryPath(type, limit, before)),
     get: (id) => apiRequest(`/api/reports/${id}`),
     generate: (reportType) =>
       apiRequest(`/api/reports/${reportType}/manual-generate`, { method: "POST" }),

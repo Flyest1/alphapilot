@@ -2,14 +2,15 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
-  reports: { latest: vi.fn(), list: vi.fn(), get: vi.fn() },
+  reports: { latest: vi.fn(), page: vi.fn(), get: vi.fn() },
   assets: { list: vi.fn() },
   settings: { get: vi.fn() },
   performanceLogs: { list: vi.fn() },
   recommendationCycles: { list: vi.fn() },
 }));
 
-vi.mock("../api/client.js", () => ({
+vi.mock("../api/client.js", async (importOriginal) => ({
+  ...(await importOriginal()),
   api,
   isApiCacheFresh: () => false,
   readApiCache: () => null,
@@ -59,7 +60,9 @@ describe("Reports detail loading", () => {
     vi.resetAllMocks();
     window.localStorage.clear();
     api.reports.latest.mockResolvedValue({ domestic: recent, global: null });
-    api.reports.list.mockResolvedValue([recent, older]);
+    api.reports.page.mockImplementation((type) =>
+      Promise.resolve(type === "domestic" ? [recent, older] : []),
+    );
     api.assets.list.mockResolvedValue([{ ticker: "005930" }]);
     api.settings.get.mockResolvedValue({ candidate_horizon: "medium" });
     api.reports.get.mockImplementation((id) =>
@@ -106,5 +109,32 @@ describe("Reports detail loading", () => {
     expect(await screen.findByText(/제공자 recent-provider/)).toBeInTheDocument();
     selectOlder();
     expect(await screen.findByText(/제공자 older-provider/)).toBeInTheDocument();
+  });
+  it("uses a single full response from an older backend and preserves market history", async () => {
+    const third = report("third", "2026-11-11T00:00:00Z");
+    const global = { ...recent, id: "global", report_type: "global" };
+    api.reports.page.mockResolvedValue([global, recent, older, third]);
+    render(<Reports />);
+    fireEvent.click(await screen.findByRole("button", { name: /이전 리포트 더 보기/ }));
+    const list = screen.getByRole("heading", { name: "국내 리포트 이력" }).closest("section");
+    await waitFor(() => expect(within(list).getAllByRole("button")).toHaveLength(3));
+    expect(api.reports.page).toHaveBeenCalledTimes(1);
+    expect(api.reports.page).toHaveBeenCalledWith("domestic", 3);
+  });
+  it("reads older domestic history using the last visible row as the cursor", async () => {
+    const third = report("third", "2026-11-11T00:00:00Z");
+    const fourth = report("fourth", "2026-11-10T00:00:00Z");
+    api.reports.page.mockImplementation(async (type, limit, before) => {
+      if (type === "global") return [];
+      return before ? [third, fourth] : [recent, older, third];
+    });
+    render(<Reports />);
+    fireEvent.click(await screen.findByRole("button", { name: /이전 리포트 더 보기/ }));
+    await waitFor(() => expect(api.reports.page).toHaveBeenCalledWith("domestic", 3, older));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /이전 리포트 더 보기/ })).toBeNull(),
+    );
+    const list = screen.getByRole("heading", { name: "국내 리포트 이력" }).closest("section");
+    expect(within(list).getAllByRole("button")).toHaveLength(4);
   });
 });

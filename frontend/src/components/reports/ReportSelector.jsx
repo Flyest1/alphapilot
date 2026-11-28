@@ -22,6 +22,8 @@ export default function ReportSelector({
   onSelectType,
   onSelectReport,
   onShowMore,
+  loadingMore,
+  historyError,
 }) {
   const latestForActiveType = latest[activeType];
 
@@ -88,14 +90,17 @@ export default function ReportSelector({
               </button>
             ))}
             {filteredReports.length > visibleReports.length && (
-              <button type="button" onClick={onShowMore}>
+              <button type="button" onClick={onShowMore} disabled={loadingMore}>
                 <strong>이전 리포트 더 보기</strong>
-                <span>
-                  {visibleReports.length} / {filteredReports.length}개 표시 중
-                </span>
+                <span>{visibleReports.length}개 표시 중</span>
               </button>
             )}
           </div>
+          {historyError && (
+            <p className="alert" role="alert">
+              {historyError}
+            </p>
+          )}
         </section>
       </div>
     </>

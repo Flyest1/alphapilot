@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { api, isApiCacheFresh, readApiCache } from "../api/client.js";
+import { api, isApiCacheFresh, readApiCache, reportHistoryPath } from "../api/client.js";
 import {
   dataLimitedCount,
   isTechnicalOnlyReport,
@@ -23,6 +23,7 @@ import { filterStrategies, sortStrategies } from "../utils/strategyFilters.js";
 const REPORT_TYPES = ["domestic", "global"];
 const REPORTS_CACHE_MS = 5 * 60 * 1000;
 const INITIAL_HISTORY_COUNT = 2;
+const PAGE_SIZE = INITIAL_HISTORY_COUNT + 1;
 const REPORT_JOB_STORAGE_KEY = "alphapilot_active_report_job";
 const REPORT_JOB_CLIENT_TIMEOUT_MS = 30 * 60 * 1000;
 const activeJobStatuses = new Set(["queued", "running"]);
@@ -87,8 +88,16 @@ function reportJobMessage(job) {
 }
 
 export default function Reports() {
-  const cachedLatest = readApiCache("/api/reports/latest", { maxAgeMs: REPORTS_CACHE_MS }) || {};
-  const cachedReports = readApiCache("/api/reports", { maxAgeMs: REPORTS_CACHE_MS }) || [];
+  const cachedPages = REPORT_TYPES.map((type) => {
+    const rows = readApiCache(reportHistoryPath(type, PAGE_SIZE), { maxAgeMs: REPORTS_CACHE_MS });
+    return rows?.length <= PAGE_SIZE && rows.every((row) => row.report_type === type) ? rows : null;
+  });
+  const cachedReports = cachedPages.some(Boolean)
+    ? cachedPages.flatMap((rows) => rows || [])
+    : readApiCache("/api/reports", { maxAgeMs: REPORTS_CACHE_MS }) || [];
+  const cachedLatest = cachedPages.some(Boolean)
+    ? { domestic: cachedPages[0]?.[0], global: cachedPages[1]?.[0] }
+    : readApiCache("/api/reports/latest", { maxAgeMs: REPORTS_CACHE_MS }) || {};
   const cachedAssets = readApiCache("/api/assets", { maxAgeMs: REPORTS_CACHE_MS }) || [];
   const cachedSettings = readApiCache("/api/settings", { maxAgeMs: REPORTS_CACHE_MS });
   const cachedSelected = pickReportWithStrategies(cachedLatest) || cachedReports[0] || null;
@@ -119,12 +128,23 @@ export default function Reports() {
   const [historyCount, setHistoryCount] = useState(INITIAL_HISTORY_COUNT);
   const lastRefreshAt = useRef(0);
   // Focus/visibility listeners are registered once, so they read the current selection via a ref.
+  const reportsRef = useRef(reports);
+  reportsRef.current = reports;
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const activeGenerationJob = isActiveReportJob(generationJob) ? generationJob : null;
   const generatingType = activeGenerationJob?.report_type || "";
 
+  const historyRequest = useRef(0);
+  const legacyHistory = useRef(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const refreshSequence = useRef(0);
   function loadReports({ background = false, preferredReportId = "" } = {}) {
+    const sequence = ++refreshSequence.current;
+    ++historyRequest.current;
+    setLoadingMore(false);
+    setHistoryError("");
     lastRefreshAt.current = Date.now();
     setError("");
     if (background) {
@@ -132,13 +152,34 @@ export default function Reports() {
     } else {
       setIsLoading(true);
     }
-    return Promise.all([
-      api.reports.latest(),
-      api.reports.list(),
-      api.assets.list(),
-      api.settings.get(),
-    ])
-      .then(([latestReports, reportList, assetList, appSettings]) => {
+    async function firstPages() {
+      // During a rolling deployment the previous backend can return the whole array.
+      const domestic = await api.reports.page("domestic", PAGE_SIZE);
+      const ignoresMarketOrLimit = (rows, type) =>
+        rows.length > PAGE_SIZE || rows.some((row) => row.report_type !== type);
+      if (ignoresMarketOrLimit(domestic, "domestic")) return { history: domestic };
+      const global = await api.reports.page("global", PAGE_SIZE);
+      if (ignoresMarketOrLimit(global, "global")) return { history: global };
+      return { domestic, global };
+    }
+    return Promise.all([firstPages(), api.assets.list(), api.settings.get()])
+      .then(([pages, assetList, appSettings]) => {
+        if (refreshSequence.current !== sequence) return;
+        legacyHistory.current = pages.history || null;
+        const [domestic, global] = REPORT_TYPES.map((type) =>
+          pages.history
+            ? pages.history.filter((row) => row.report_type === type).slice(0, PAGE_SIZE)
+            : pages[type],
+        );
+        const latestReports = { domestic: domestic[0], global: global[0] };
+        const reportList = [domestic, global].flatMap((page) => {
+          if (page.length < PAGE_SIZE) return page;
+          const previous = reportsRef.current.filter(
+            (row) => row.report_type === page[0].report_type,
+          );
+          const overlap = previous.findIndex((row) => row.id === page.at(-1).id);
+          return overlap < 0 ? page : [...page, ...previous.slice(overlap + 1)];
+        });
         const initialReport = pickReportWithStrategies(latestReports) || reportList[0] || null;
         setLatest(latestReports);
         setReports(reportList);
@@ -149,13 +190,21 @@ export default function Reports() {
         const current = selectedRef.current;
         const nextReport =
           preferredReport ||
-          (current ? reportList.find((report) => report.id === current.id) : null) ||
+          (current && (reportList.find((report) => report.id === current.id) || current)) ||
           initialReport;
         setSelected(nextReport);
-        if (nextReport) setActiveType(nextReport.report_type);
+        if (nextReport) {
+          setActiveType(nextReport.report_type);
+          const marketRows = reportList.filter((row) => row.report_type === nextReport.report_type);
+          const position = marketRows.findIndex((row) => row.id === nextReport.id);
+          setHistoryCount((count) => Math.max(count, position + 1));
+        }
       })
-      .catch((err) => setError(err.message))
+      .catch((err) => {
+        if (sequence === refreshSequence.current) setError(err.message);
+      })
       .finally(() => {
+        if (sequence !== refreshSequence.current) return;
         setIsLoading(false);
         setIsRefreshing(false);
       });
@@ -192,8 +241,10 @@ export default function Reports() {
 
   useEffect(() => {
     const cacheFresh =
-      isApiCacheFresh("/api/reports/latest", REPORTS_CACHE_MS) &&
-      isApiCacheFresh("/api/reports", REPORTS_CACHE_MS) &&
+      cachedPages.every(Boolean) &&
+      REPORT_TYPES.every((type) =>
+        isApiCacheFresh(reportHistoryPath(type, PAGE_SIZE), REPORTS_CACHE_MS),
+      ) &&
       isApiCacheFresh("/api/assets", REPORTS_CACHE_MS) &&
       isApiCacheFresh("/api/settings", REPORTS_CACHE_MS);
     if (!cacheFresh) {
@@ -324,7 +375,39 @@ export default function Reports() {
     }
   }
 
+  async function showMore() {
+    const nextCount = historyCount + INITIAL_HISTORY_COUNT;
+    if (filteredReports.length > nextCount) {
+      setHistoryCount(nextCount);
+      return;
+    }
+    const request = ++historyRequest.current;
+    setLoadingMore(true);
+    setHistoryError("");
+    try {
+      const next = legacyHistory.current
+        ? legacyHistory.current
+            .filter((row) => row.report_type === activeType)
+            .slice(historyCount, historyCount + PAGE_SIZE)
+        : await api.reports.page(activeType, PAGE_SIZE, visibleReports.at(-1));
+      if (request !== historyRequest.current) return;
+      setReports((rows) => [
+        ...rows.filter((row) => row.report_type !== activeType),
+        ...visibleReports,
+        ...next,
+      ]);
+      setHistoryCount(nextCount);
+    } catch (err) {
+      if (request === historyRequest.current) setHistoryError(err.message);
+    } finally {
+      if (request === historyRequest.current) setLoadingMore(false);
+    }
+  }
+
   function selectType(type) {
+    ++historyRequest.current;
+    setLoadingMore(false);
+    setHistoryError("");
     setActiveType(type);
     setHistoryCount(INITIAL_HISTORY_COUNT);
     setSelected(firstReportForType(latest, reports, type));
@@ -412,7 +495,9 @@ export default function Reports() {
         visibleReports={visibleReports}
         onSelectReport={setSelected}
         onSelectType={selectType}
-        onShowMore={() => setHistoryCount((current) => current + INITIAL_HISTORY_COUNT)}
+        onShowMore={showMore}
+        loadingMore={loadingMore || isRefreshing || isLoading}
+        historyError={historyError}
       />
 
       <ReportContent
