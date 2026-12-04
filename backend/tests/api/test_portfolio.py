@@ -1,9 +1,12 @@
 from types import SimpleNamespace
 
+import httpx
 import pandas as pd
+from postgrest import SyncPostgrestClient
 from fastapi.testclient import TestClient
 
-from app.db.supabase_client import InMemoryRepository
+from app.db.supabase_client import InMemoryRepository, SupabaseRepository
+from app.services.portfolio_service import PortfolioService
 from app.main import create_app
 
 AUTH = {"Authorization": "Bearer test-api-token"}
@@ -79,3 +82,27 @@ def test_portfolio_benchmark_returns_endpoint_uses_existing_providers():
     body = response.json()
     keys = {row["key"] for row in body["series"]}
     assert {"kospi", "kosdaq", "sp500", "nasdaq", "actual_portfolio"}.issubset(keys)
+
+
+def test_chart_reads_only_totals_but_full_snapshot_read_keeps_all_columns():
+    params = []
+
+    def serve(request):
+        assert request.url.path.endswith("/portfolio_snapshots")
+        params.append(dict(request.url.params))
+        return httpx.Response(200, json=[])
+
+    with httpx.Client(transport=httpx.MockTransport(serve)) as http:
+        rest = SyncPostgrestClient("https://example.test/rest/v1", http_client=http)
+        repo = SupabaseRepository(client=SimpleNamespace(table=rest.from_))
+        assert PortfolioService(repo)._snapshot_value_history() == []
+        repo.list_portfolio_snapshots(limit=2)
+
+    assert set(params[0]["select"].split(",")) == {
+        "snapshot_date",
+        "created_at",
+        "report_type",
+        "total_market_value",
+    }
+    assert (params[0]["limit"], params[0]["order"]) == ("90", "created_at.desc")
+    assert params[1]["select"] == "*"

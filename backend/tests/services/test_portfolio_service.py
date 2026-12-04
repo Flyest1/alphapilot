@@ -118,7 +118,7 @@ def test_portfolio_summary_excludes_zero_quantity_assets():
     assert summary.asset_returns == []
 
 
-def test_portfolio_summary_prefers_saved_snapshots_for_value_history():
+def test_portfolio_summary_prefers_saved_snapshots_for_value_history(monkeypatch):
     repo = InMemoryRepository()
     repo.create_asset(
         {
@@ -145,6 +145,10 @@ def test_portfolio_summary_prefers_saved_snapshots_for_value_history():
         }
     )
 
+    def unexpected_price_history(*args):
+        raise AssertionError("Historical closes are only needed for the fallback chart")
+
+    monkeypatch.setattr(PortfolioService, "_value_history_source", unexpected_price_history)
     summary = PortfolioService(repo, None).get_summary()
 
     assert len(summary.value_history) == 2

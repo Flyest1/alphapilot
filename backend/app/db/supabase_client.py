@@ -133,7 +133,9 @@ class Repository(Protocol):
 
     def create_portfolio_snapshot(self, data: dict[str, Any]) -> dict[str, Any]: ...
 
-    def list_portfolio_snapshots(self, limit: int | None = None) -> list[dict[str, Any]]: ...
+    def list_portfolio_snapshots(
+        self, limit: int | None = None, *, history_only: bool = False
+    ) -> list[dict[str, Any]]: ...
 
     def create_recommendation_cycle(self, data: dict[str, Any]) -> dict[str, Any]: ...
 
@@ -195,6 +197,7 @@ def _copy_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return [deepcopy(row) for row in rows]
 
 
+SNAPSHOT_HISTORY_FIELDS = ("snapshot_date", "created_at", "report_type", "total_market_value")
 REPORT_LIST_FIELDS = ("id", "report_type", "title", "summary", "content", "created_at")
 
 
@@ -846,10 +849,17 @@ class InMemoryRepository:
         self.portfolio_snapshots[row["id"]] = row
         return deepcopy(row)
 
-    def list_portfolio_snapshots(self, limit: int | None = None) -> list[dict[str, Any]]:
-        rows = _copy_rows(self.portfolio_snapshots.values())
-        rows = sorted(rows, key=lambda row: row.get("created_at") or "", reverse=True)
-        return rows[:limit] if limit is not None else rows
+    def list_portfolio_snapshots(
+        self, limit: int | None = None, *, history_only: bool = False
+    ) -> list[dict[str, Any]]:
+        rows = sorted(
+            self.portfolio_snapshots.values(),
+            key=lambda row: row.get("created_at") or "",
+            reverse=True,
+        )[:limit]
+        if history_only:
+            return [{key: row.get(key) for key in SNAPSHOT_HISTORY_FIELDS} for row in rows]
+        return _copy_rows(rows)
 
     def create_recommendation_cycle(self, data: dict[str, Any]) -> dict[str, Any]:
         row = deepcopy(data)
@@ -1613,9 +1623,12 @@ class SupabaseRepository:
         rows = self._run(builder, {"operation": "create_portfolio_snapshot"})
         return rows[0]
 
-    def list_portfolio_snapshots(self, limit: int | None = None) -> list[dict[str, Any]]:
+    def list_portfolio_snapshots(
+        self, limit: int | None = None, *, history_only: bool = False
+    ) -> list[dict[str, Any]]:
+        fields = ",".join(SNAPSHOT_HISTORY_FIELDS) if history_only else "*"
         builder = (
-            self.client.table("portfolio_snapshots").select("*").order("created_at", desc=True)
+            self.client.table("portfolio_snapshots").select(fields).order("created_at", desc=True)
         )
         if limit is not None:
             builder = builder.limit(limit)

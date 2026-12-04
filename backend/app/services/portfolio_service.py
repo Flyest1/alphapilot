@@ -35,7 +35,7 @@ class PortfolioService:
         )
         usd_krw_rate = self._resolve_usd_krw_rate(app_settings)
         rows = []
-        value_history_sources = []
+        history_inputs = []
         totals = {
             "total_market_value": 0.0,
             "total_cost": 0.0,
@@ -112,16 +112,7 @@ class PortfolioService:
                     "previous_close_native": daily_change["previous_close_native"],
                 }
             )
-            value_history_sources.append(
-                self._value_history_source(
-                    asset,
-                    quantity,
-                    avg_price,
-                    fx_rate,
-                    value,
-                    price_result,
-                )
-            )
+            history_inputs.append((asset, quantity, fx_rate, value, price_result))
 
         complete = all(row["valuation_status"] == "current" for row in rows)
         valued_count = sum(row["valuation_status"] == "current" for row in rows)
@@ -159,12 +150,12 @@ class PortfolioService:
         exposures = self._exposures(allocation, app_settings.target_max_asset_pct)
         drift = self._allocation_drift(totals, total_value, app_settings)
 
-        snapshot_history = self._snapshot_value_history()
-        value_history = (
-            snapshot_history
-            if len(snapshot_history) >= 2
-            else self._portfolio_value_history(value_history_sources)
-        )
+        value_history = []
+        if complete:
+            value_history = self._snapshot_value_history()
+            if len(value_history) < 2:
+                sources = [self._value_history_source(*inputs) for inputs in history_inputs]
+                value_history = self._portfolio_value_history(sources)
 
         return PortfolioSummaryResponse(
             valuation_status=(
@@ -211,7 +202,7 @@ class PortfolioService:
                 key=lambda row: abs(row["daily_profit_loss"]),
                 reverse=True,
             ),
-            value_history=value_history if complete else [],
+            value_history=value_history,
             asset_allocation=allocation,
             asset_returns=rows,
             latest_report_summary=latest_summary,
@@ -536,7 +527,6 @@ class PortfolioService:
         self,
         asset: dict[str, Any],
         quantity: float,
-        avg_price: float,
         fx_rate: float,
         current_value: float,
         price_result: Any | None,
@@ -607,7 +597,7 @@ class PortfolioService:
 
     def _snapshot_value_history(self) -> list[dict[str, Any]]:
         try:
-            snapshots = self.repository.list_portfolio_snapshots(limit=90)
+            snapshots = self.repository.list_portfolio_snapshots(limit=90, history_only=True)
         except Exception as exc:
             log_external_failure(
                 "portfolio_snapshots",
