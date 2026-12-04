@@ -476,11 +476,20 @@ This read-path optimization must not rewrite stored reports or remove historical
 GET /api/performance-logs
 ```
 
+With optional `report_id` (UUID), return only the matching ticker/action pairs and their
+1d/5d/20d returns for the displayed report. Within the newest 500 logs, use the newest
+matching row linked to that report or with no linked report. Preserve null returns.
+
 ### Recommendation Cycles
 
 ```text
 GET /api/recommendation-cycles
 ```
+
+With `recent_hits=true`, return at most three target/stop hits from the newest 500 cycles
+whose close was within the last seven days, ordered by close time descending. Both dashboard
+filters require additive migration 029 on the backend database before deploying the new backend.
+Unfiltered calls retain their history response for other screens.
 
 ### Notifications
 

@@ -175,6 +175,12 @@ export function reportHistoryPath(type, limit, before) {
   return `/api/reports?${query}`;
 }
 
+export const recentHitsPath = "/api/recommendation-cycles?recent_hits=true";
+
+export function reportReturnsPath(reportId) {
+  return `/api/performance-logs?report_id=${encodeURIComponent(reportId)}`;
+}
+
 export const api = {
   assets: {
     list: () => apiRequest("/api/assets"),
@@ -224,9 +230,11 @@ export const api = {
   },
   performanceLogs: {
     list: () => apiRequest("/api/performance-logs"),
+    forReport: (id) => apiRequest(reportReturnsPath(id)),
   },
   recommendationCycles: {
     list: () => apiRequest("/api/recommendation-cycles"),
+    recentHits: () => apiRequest(recentHitsPath),
   },
   recommendationStats: {
     get: () => apiRequest("/api/recommendation-stats"),

@@ -31,8 +31,12 @@ function serve(reports) {
       const common = {
         "/api/assets": [{ ticker: "AAPL" }],
         "/api/portfolio/summary": {},
-        "/api/performance-logs": [],
-        "/api/recommendation-cycles": [],
+        "/api/performance-logs?report_id=global": [
+          { ticker: "AAPL", action: "HOLD", return_after_5d: 12.34 },
+        ],
+        "/api/recommendation-cycles?recent_hits=true": [
+          { id: "hit", ticker: "AAPL", status: "hit_stop", closed_at: new Date().toISOString() },
+        ],
       };
       const body = { ...common, ...reports }[path];
       if (body === undefined) throw new Error("Unexpected API request: " + path);
@@ -58,6 +62,11 @@ it("loads one complete report for events and ticker freshness and reuses a fresh
   expect(await screen.findByText("검증 실적 일정")).toBeVisible();
   fireEvent.click(first.container.querySelector("details.strategy-detail summary"));
   expect(screen.getByText(/제공자 saved-provider/)).toBeVisible();
+  expect(screen.getAllByText(/12\.34%/).length).toBeGreaterThan(0);
+  expect(screen.getByText(/AAPL 손절가 도달/)).toBeVisible();
+  expect(paths).toContain("/api/performance-logs?report_id=global");
+  expect(paths).not.toContain("/api/performance-logs");
+  expect(paths).not.toContain("/api/recommendation-cycles");
   expect(paths.filter((path) => path.startsWith("/api/reports/"))).toEqual(["/api/reports/global"]);
   const count = paths.length;
   first.unmount();
@@ -74,5 +83,6 @@ it("shows an empty history without fetching a detail", async () => {
   render(<Dashboard />);
   await waitFor(() => expect(screen.queryByText(/포트폴리오 데이터를 불러오는 중/)).toBeNull());
   expect(screen.getByText("생성된 리포트가 없습니다.")).toBeVisible();
+  expect(paths.some((path) => path.startsWith("/api/performance-logs"))).toBe(false);
   expect(paths.filter((path) => path.startsWith("/api/reports/"))).toEqual([]);
 });

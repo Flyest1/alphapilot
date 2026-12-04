@@ -87,6 +87,10 @@ class Repository(Protocol):
 
     def performance_log_history(self, limit: int) -> list[dict[str, Any]]: ...
 
+    def dashboard_report_returns(self, report_id: str) -> list[dict[str, Any]]: ...
+
+    def dashboard_recent_hits(self) -> list[dict[str, Any]]: ...
+
     def list_unevaluated_performance_logs(
         self, limit: int | None = None
     ) -> list[dict[str, Any]]: ...
@@ -214,6 +218,10 @@ def iter_report_pages(
         yield rows
         if remaining is not None:
             remaining -= len(rows)
+
+
+def _dashboard_history(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(rows, key=lambda r: (r.get("created_at") or "", r["id"]), reverse=True)[:500]
 
 
 def _performance_history_row(row: dict, strategy: dict) -> dict:
@@ -671,6 +679,48 @@ class InMemoryRepository:
             _performance_history_row(row, self.strategies.get(row.get("strategy_id")) or {})
             for row in rows
         ]
+
+    def dashboard_report_returns(self, report_id: str) -> list[dict[str, Any]]:
+        report = self.reports.get(report_id) or {}
+        strategies = (report.get("content") or {}).get("asset_strategies") or []
+        wanted = {(s.get("ticker"), s.get("action")) for s in strategies if isinstance(s, dict)}
+        if not wanted:
+            return []
+        matches = []
+        for row in _dashboard_history(self.performance_logs.values()):
+            pair = (row.get("ticker"), row.get("action"))
+            if pair not in wanted:
+                continue
+            strategy = self.strategies.get(row.get("strategy_id")) or {}
+            if strategy.get("report_id") in (None, report_id):
+                matches.append(
+                    {
+                        key: row.get(key)
+                        for key in (
+                            "ticker",
+                            "action",
+                            "return_after_1d",
+                            "return_after_5d",
+                            "return_after_20d",
+                        )
+                    }
+                )
+                wanted.remove(pair)
+        return sorted(matches, key=lambda row: (row["ticker"], row["action"]))
+
+    def dashboard_recent_hits(self) -> list[dict[str, Any]]:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+        hits = []
+        for row in _dashboard_history(self.recommendation_cycles.values()):
+            closed = parse_iso_datetime(row.get("closed_at"))
+            if closed and closed.tzinfo is None:
+                closed = closed.replace(tzinfo=timezone.utc)
+            if row.get("status") in ("hit_target", "hit_stop") and closed and closed >= cutoff:
+                hits.append(
+                    (closed, {key: row[key] for key in ("id", "ticker", "status", "closed_at")})
+                )
+        hits.sort(key=lambda hit: hit[0], reverse=True)
+        return [row for _, row in hits[:3]]
 
     def list_unevaluated_performance_logs(self, limit: int | None = None) -> list[dict[str, Any]]:
         rows = [
@@ -1419,6 +1469,18 @@ class SupabaseRepository:
             strategy = row.pop("strategy") or {}
             history.append(_performance_history_row(row, strategy))
         return history
+
+    def dashboard_report_returns(self, report_id: str) -> list[dict[str, Any]]:
+        return self._run(
+            self.client.rpc("dashboard_report_returns", {"p_report_id": report_id}, get=True),
+            {"operation": "dashboard_report_returns"},
+        )
+
+    def dashboard_recent_hits(self) -> list[dict[str, Any]]:
+        return self._run(
+            self.client.rpc("dashboard_recent_hits", {}, get=True),
+            {"operation": "dashboard_recent_hits"},
+        )
 
     def list_unevaluated_performance_logs(self, limit: int | None = None) -> list[dict[str, Any]]:
         builder = (

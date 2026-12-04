@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 
-import { api, readApiCache, reportHistoryPath } from "../api/client.js";
+import {
+  api,
+  readApiCache,
+  recentHitsPath,
+  reportHistoryPath,
+  reportReturnsPath,
+} from "../api/client.js";
 import {
   actionLabel,
   dataLimitedCount,
@@ -42,8 +48,10 @@ function readDashboardCache() {
     null;
   const summary = readApiCache("/api/portfolio/summary", cacheOptions);
   const assets = readApiCache("/api/assets", cacheOptions);
-  const logs = readApiCache("/api/performance-logs", cacheOptions);
-  const cycles = readApiCache("/api/recommendation-cycles", cacheOptions);
+  const logs = report?.content?.asset_strategies?.length
+    ? readApiCache(reportReturnsPath(report.id), cacheOptions)
+    : [];
+  const cycles = readApiCache(recentHitsPath, cacheOptions);
   return {
     report,
     summary,
@@ -55,14 +63,17 @@ function readDashboardCache() {
   };
 }
 
-async function loadDashboardReport() {
+async function loadReportAndReturns() {
   const [domestic, global] = await Promise.all([
     api.reports.page("domestic", 1),
     api.reports.page("global", 1),
   ]);
   const selected = pickReportWithStrategies({ domestic: domestic[0], global: global[0] });
-  if (!selected) return null;
-  return readApiCache(`/api/reports/${selected.id}`, cacheOptions) || api.reports.get(selected.id);
+  if (!selected) return [null, []];
+  return Promise.all([
+    readApiCache(`/api/reports/${selected.id}`, cacheOptions) || api.reports.get(selected.id),
+    selected.content?.asset_strategies?.length ? api.performanceLogs.forReport(selected.id) : [],
+  ]);
 }
 
 export default function Dashboard() {
@@ -88,12 +99,11 @@ export default function Dashboard() {
     }
     return Promise.all([
       api.portfolio.summary(),
-      loadDashboardReport(),
+      loadReportAndReturns(),
       api.assets.list(),
-      api.performanceLogs.list(),
-      api.recommendationCycles.list(),
+      api.recommendationCycles.recentHits(),
     ])
-      .then(([summary, report, assets, performanceLogs, recommendationCycles]) => {
+      .then(([summary, [report, performanceLogs], assets, recommendationCycles]) => {
         if (sequence !== refreshSequence.current) return;
         setDashboard({
           summary,

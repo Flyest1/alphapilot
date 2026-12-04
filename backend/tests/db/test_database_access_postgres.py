@@ -340,3 +340,50 @@ def test_signal_triggers_keep_validation_and_ignore_temp_table_shadowing(databas
         ROLLBACK;
         """,
     )
+
+
+def test_dashboard_reads_keep_history_window_and_legacy_returns(database):
+    # The dashboard previously searched only the newest 500 rows, even for older reports.
+    report_id, other_id, strategy_id = (str(uuid4()) for _ in range(3))
+    migrate = (MIGRATIONS / "029_dashboard_history_reads.sql").read_text(encoding="utf-8")
+    query(database, "SET ROLE postgres;\n" + migrate)
+    for role in ("anon", "authenticated"):
+        query(
+            database,
+            f"SET ROLE {role}; SELECT * FROM public.dashboard_recent_hits()",
+            success=False,
+        )
+        query(
+            database,
+            f"SET ROLE {role}; SELECT * FROM public.dashboard_report_returns('{report_id}')",
+            success=False,
+        )
+    result = query(
+        database,
+        f"""
+        BEGIN;
+        SET ROLE service_role;
+        INSERT INTO reports(id,report_type,title,content) VALUES
+          ('{report_id}','domestic','demo','{{"asset_strategies":[{{"ticker":"A","action":"BUY"}},{{"ticker":"B","action":"BUY"}}]}}');
+        INSERT INTO reports(id,report_type,title,content)
+          VALUES ('{other_id}','global','other','{{}}');
+        INSERT INTO strategies(id,report_id,ticker,action)
+          VALUES ('{strategy_id}','{other_id}','A','BUY');
+        INSERT INTO performance_logs(strategy_id,ticker,action,created_at,return_after_5d)
+          VALUES ('{strategy_id}','A','BUY',now()+interval '1 second',50);
+        INSERT INTO performance_logs(ticker,action,created_at,return_after_5d)
+          VALUES ('B','BUY',now()-interval '2 days',90), ('A','BUY',now(),0);
+        INSERT INTO performance_logs(ticker,action,created_at)
+          SELECT 'unused','BUY',now()-interval '1 day' FROM generate_series(1,499);
+        INSERT INTO recommendation_cycles(report_type,ticker,action,status,created_at,closed_at)
+          VALUES ('global','outside','BUY','hit_stop',now()-interval '20 days',now()),
+                 ('global','recent','BUY','hit_target',now(),now()-interval '7 days'),
+                 ('global','expired','BUY','hit_stop',now(),now()-interval '8 days');
+        INSERT INTO recommendation_cycles(report_type,ticker,action,created_at)
+          SELECT 'global','unused','BUY',now()-interval '1 day' FROM generate_series(1,498);
+        SELECT ticker || ':' || return_after_5d FROM public.dashboard_report_returns('{report_id}');
+        SELECT ticker FROM public.dashboard_recent_hits();
+        ROLLBACK;
+    """,
+    )
+    assert result.splitlines() == ["A:0", "recent"]

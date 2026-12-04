@@ -11,5 +11,8 @@ router = APIRouter(prefix="/api/recommendation-cycles", tags=["recommendations"]
 @router.get("")
 def list_recommendation_cycles(
     repository: Repository = Depends(get_repository),
+    recent_hits: bool = False,
 ) -> list[dict[str, Any]]:
+    if recent_hits:
+        return repository.dashboard_recent_hits()
     return repository.list_recommendation_cycles(limit=500)
