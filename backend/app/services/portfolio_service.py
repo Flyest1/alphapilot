@@ -46,6 +46,9 @@ class PortfolioService:
             "cash_value": 0.0,
         }
 
+        preload = getattr(self.market_data_service, "preload_price_histories", None)
+        if preload is not None:
+            preload(assets)
         for asset in assets:
             quantity = float(asset.get("quantity") or 0)
             avg_price = float(asset.get("avg_price") or 0)

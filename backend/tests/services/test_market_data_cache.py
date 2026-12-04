@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import pandas as pd
 
 from app.db.supabase_client import InMemoryRepository
+from app.services.portfolio_service import PortfolioService
 from app.services.market_data_service import MarketDataService
 
 
@@ -116,3 +117,63 @@ def test_regular_close_elapsed_is_not_finality_certification():
     assert late["regular_close_elapsed"] is True
     assert late["provider_finality_verified"] is False
     assert late["exchange_calendar_verified"] is False
+
+
+def test_cold_portfolio_batches_only_uncached_held_quotes_and_reuses_full_history(monkeypatch):
+    repo, yf = InMemoryRepository(), FakeYf()
+    initial = build_service(repo, yf)
+    original = initial.fetch_price_history("US", "BRK.B")
+    for market, ticker, quantity in [
+        ("US", "BRK.B", 1),
+        ("US", "BRK-B", 2),
+        ("US", "NEW", 1),
+        ("CASH", "USD", 10),
+        ("US", "SOLD", 0),
+    ]:
+        repo.create_asset(
+            dict(market=market, ticker=ticker, name=ticker, quantity=quantity, avg_price=1)
+        )
+    singles, batches = [], []
+    old_read = repo.get_market_data_cache
+    read_many = repo.get_market_data_cache_rows
+
+    def single(key):
+        singles.append(key)
+        return old_read(key)
+
+    def batch(keys):
+        batches.append(keys)
+        return read_many(keys)
+
+    monkeypatch.setattr(repo, "get_market_data_cache", single)
+    monkeypatch.setattr(repo, "get_market_data_cache_rows", batch)
+    cold = build_service(repo, yf)
+    monkeypatch.setattr(cold, "fetch_usd_krw_rate", lambda fallback: fallback)
+    summary = PortfolioService(repo, cold).get_summary()
+    assert summary.valued_asset_count == 4
+    assert batches == [["US:BRK-B:180:2:2026-06-05", "US:NEW:180:2:2026-06-05"]]
+    assert "US:BRK-B:180:2:2026-06-05" not in singles
+    assert yf.calls == 2
+    restored = cold.fetch_price_history("US", "BRK.B")
+    pd.testing.assert_frame_equal(
+        original.dataframe, restored.dataframe, check_freq=False, check_dtype=False
+    )
+    assert restored.price_lineage == original.price_lineage
+    assert PortfolioService(repo, cold).get_summary() == summary
+    assert len(batches) == 1
+
+
+def test_failed_batch_still_uses_individual_persistent_quotes(monkeypatch):
+    repo, yf = InMemoryRepository(), FakeYf()
+    saved = build_service(repo, yf).fetch_price_history("US", "AAPL")
+    service = build_service(repo, yf)
+
+    def failed_batch(_keys):
+        raise TimeoutError("batch unavailable")
+
+    monkeypatch.setattr(repo, "get_market_data_cache_rows", failed_batch)
+    service.preload_price_histories([{"market": "US", "ticker": "AAPL"}])
+    recovered = service.fetch_price_history("US", "AAPL")
+    assert recovered.price_lineage == saved.price_lineage
+    assert recovered.current_price == saved.current_price
+    assert yf.calls == 1

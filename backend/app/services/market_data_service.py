@@ -18,6 +18,7 @@ from app.utils.logging import log_external_failure
 from app.utils.tickers import is_kr_listed_etf
 from app.services.market_price_lineage import collect_price_lineage
 
+PRICE_CACHE_BATCH_SIZE = 32
 KR_YFINANCE_SUFFIXES = (".KS", ".KQ")
 MARKET_TIMEZONES = {"pykrx": ZoneInfo("Asia/Seoul"), "yfinance": ZoneInfo("America/New_York")}
 _QUIET_LOGGING_LOCK = threading.Lock()
@@ -98,6 +99,49 @@ class MarketDataService:
         self._sector_cache: dict[tuple[str, str], str | None] = {}
         self._event_cache: dict[tuple[str, int, str], dict[str, Any]] = {}
 
+    def _price_cache_key(self, market: str, ticker: str, lookback_days: int, stale_days: int):
+        normalized_market = market.upper()
+        price_market = self._price_market(normalized_market, ticker)
+        return (
+            normalized_market,
+            self.normalize_ticker(price_market, ticker),
+            lookback_days,
+            stale_days,
+            self.now_provider().date().isoformat(),
+        )
+
+    def preload_price_histories(self, assets: list[dict[str, Any]]) -> None:
+        """Restore held quotes in bounded reads; leave misses to fetch_price_history."""
+        if self.repository is None:
+            return
+        pending = {}
+        for asset in assets:
+            market, ticker = asset.get("market"), asset.get("ticker")
+            if (
+                not isinstance(market, str)
+                or not isinstance(ticker, str)
+                or market.upper() == "CASH"
+            ):
+                continue
+            key = self._price_cache_key(market, ticker, 180, 2)
+            if key not in self._price_cache:
+                pending[self._persistent_cache_key(key)] = key
+        cache_keys = list(pending)
+        for start in range(0, len(cache_keys), PRICE_CACHE_BATCH_SIZE):
+            try:
+                rows = self.repository.get_market_data_cache_rows(
+                    cache_keys[start : start + PRICE_CACHE_BATCH_SIZE]
+                )
+            except Exception as exc:
+                log_external_failure("market_data_cache", exc, {"operation": "batch_read"})
+                return
+            for row in rows:
+                key = pending.get(row["cache_key"])
+                if key is not None and key not in self._price_cache:
+                    result = self._deserialize_price_history(row)
+                    if result is not None:
+                        self._price_cache.setdefault(key, result)
+
     def fetch_price_history(
         self,
         market: str,
@@ -116,15 +160,10 @@ class MarketDataService:
                 current_price=None,
             )
 
-        price_market = self._price_market(normalized_market, ticker)
-        normalized_ticker = self.normalize_ticker(price_market, ticker)
-        cache_key = (
-            normalized_market,
-            normalized_ticker,
-            lookback_days,
-            stale_data_business_days,
-            self.now_provider().date().isoformat(),
+        cache_key = self._price_cache_key(
+            normalized_market, ticker, lookback_days, stale_data_business_days
         )
+        normalized_ticker = cache_key[1]
         if cache_key in self._price_cache:
             return self._price_cache[cache_key]
 
@@ -133,7 +172,9 @@ class MarketDataService:
             self._price_cache[cache_key] = persisted
             return persisted
 
-        provider = self._provider_name(price_market, normalized_ticker)
+        provider = self._provider_name(
+            self._price_market(normalized_market, ticker), normalized_ticker
+        )
         try:
             if provider == "pykrx":
                 raw = self._fetch_kr_with_retry(normalized_ticker, lookback_days)
@@ -436,6 +477,10 @@ class MarketDataService:
         except Exception as exc:
             log_external_failure("market_data_cache", exc, {"operation": "read"})
             return None
+        return self._deserialize_price_history(row)
+
+    @staticmethod
+    def _deserialize_price_history(row: dict[str, Any] | None) -> MarketDataResult | None:
         payload = (row or {}).get("payload")
         if not payload:
             return None

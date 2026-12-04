@@ -151,6 +151,8 @@ class Repository(Protocol):
 
     def get_market_data_cache(self, cache_key: str) -> dict[str, Any] | None: ...
 
+    def get_market_data_cache_rows(self, cache_keys: list[str]) -> list[dict[str, Any]]: ...
+
     def upsert_market_data_cache(self, cache_key: str, payload: dict[str, Any]) -> None: ...
 
     def list_notifications(
@@ -902,6 +904,13 @@ class InMemoryRepository:
     def get_market_data_cache(self, cache_key: str) -> dict[str, Any] | None:
         row = self.market_data_cache.get(cache_key)
         return deepcopy(row) if row else None
+
+    def get_market_data_cache_rows(self, cache_keys: list[str]) -> list[dict[str, Any]]:
+        return [
+            deepcopy(self.market_data_cache[key])
+            for key in cache_keys
+            if key in self.market_data_cache
+        ]
 
     def upsert_market_data_cache(self, cache_key: str, payload: dict[str, Any]) -> None:
         self.market_data_cache[cache_key] = {
@@ -1677,6 +1686,16 @@ class SupabaseRepository:
         )
         rows = self._run(builder, {"operation": "get_market_data_cache"})
         return rows[0] if rows else None
+
+    def get_market_data_cache_rows(self, cache_keys: list[str]) -> list[dict[str, Any]]:
+        if not cache_keys:
+            return []
+        builder = (
+            self.client.table("market_data_cache")
+            .select("cache_key,payload")
+            .in_("cache_key", cache_keys)
+        )
+        return self._run(builder, {"operation": "get_market_data_cache_rows"})
 
     def upsert_market_data_cache(self, cache_key: str, payload: dict[str, Any]) -> None:
         builder = self.client.table("market_data_cache").upsert(
