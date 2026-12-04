@@ -71,6 +71,8 @@ class Repository(Protocol):
 
     def get_report(self, report_id: str) -> dict[str, Any] | None: ...
 
+    def get_latest_report_summary(self) -> str | None: ...
+
     def get_latest_report(self, report_type: str | None = None) -> dict[str, Any] | None: ...
 
     def create_report(self, data: dict[str, Any]) -> dict[str, Any]: ...
@@ -614,6 +616,16 @@ class InMemoryRepository:
     def get_report(self, report_id: str) -> dict[str, Any] | None:
         row = self.reports.get(report_id)
         return deepcopy(row) if row else None
+
+    def get_latest_report_summary(self) -> str | None:
+        rows = self.report_page(None, 1, None)
+        if not rows:
+            return None
+        report = rows[0]
+        content = report.get("content")
+        if report.get("summary") or not isinstance(content, dict):
+            return report.get("summary")
+        return (content.get("market_summary") or {}).get("summary")
 
     def get_latest_report(self, report_type: str | None = None) -> dict[str, Any] | None:
         reports = self.list_reports()
@@ -1320,6 +1332,17 @@ class SupabaseRepository:
         builder = self.client.table("reports").select("*").eq("id", report_id).limit(1)
         rows = self._run(builder, {"operation": "get_report", "report_id": report_id})
         return rows[0] if rows else None
+
+    def get_latest_report_summary(self) -> str | None:
+        query = (
+            self.client.table("reports")
+            .select("summary,market_summary_text:content->market_summary->>summary")
+            .order("created_at", desc=True)
+            .order("id", desc=True)
+            .limit(1)
+        )
+        rows = self._run(query, {"operation": "get_latest_report_summary"})
+        return (rows[0].get("summary") or rows[0].get("market_summary_text")) if rows else None
 
     def get_latest_report(self, report_type: str | None = None) -> dict[str, Any] | None:
         builder = self.client.table("reports").select("*").order("created_at", desc=True)

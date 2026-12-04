@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { api, isApiCacheFresh, readApiCache } from "../api/client.js";
+import { api, readApiCache, reportHistoryPath } from "../api/client.js";
 import {
   actionLabel,
   dataLimitedCount,
@@ -27,28 +27,59 @@ import { logsForReport } from "../utils/performanceLogs.js";
 
 const DASHBOARD_CACHE_MS = 5 * 60 * 1000;
 
+const cacheOptions = { maxAgeMs: DASHBOARD_CACHE_MS };
+
+function readDashboardCache() {
+  const domestic = readApiCache(reportHistoryPath("domestic", 1), cacheOptions);
+  const global = readApiCache(reportHistoryPath("global", 1), cacheOptions);
+  const selected = pickReportWithStrategies({ domestic: domestic?.[0], global: global?.[0] });
+  const detail = selected && readApiCache(`/api/reports/${selected.id}`, cacheOptions);
+  const hasPages = Array.isArray(domestic) && Array.isArray(global);
+  const report =
+    detail ||
+    selected ||
+    (!hasPages && pickReportWithStrategies(readApiCache("/api/reports/latest", cacheOptions))) ||
+    null;
+  const summary = readApiCache("/api/portfolio/summary", cacheOptions);
+  const assets = readApiCache("/api/assets", cacheOptions);
+  const logs = readApiCache("/api/performance-logs", cacheOptions);
+  const cycles = readApiCache("/api/recommendation-cycles", cacheOptions);
+  return {
+    report,
+    summary,
+    assets: assets || [],
+    performanceLogs: logs || [],
+    recommendationCycles: cycles || [],
+    fresh: Boolean(hasPages && (!selected || detail) && summary && assets && logs && cycles),
+    hasData: Boolean(summary || report || assets),
+  };
+}
+
+async function loadDashboardReport() {
+  const [domestic, global] = await Promise.all([
+    api.reports.page("domestic", 1),
+    api.reports.page("global", 1),
+  ]);
+  const selected = pickReportWithStrategies({ domestic: domestic[0], global: global[0] });
+  if (!selected) return null;
+  return readApiCache(`/api/reports/${selected.id}`, cacheOptions) || api.reports.get(selected.id);
+}
+
 export default function Dashboard() {
-  const cachedSummary = readApiCache("/api/portfolio/summary", { maxAgeMs: DASHBOARD_CACHE_MS });
-  const cachedLatest = readApiCache("/api/reports/latest", { maxAgeMs: DASHBOARD_CACHE_MS });
-  const cachedAssets = readApiCache("/api/assets", { maxAgeMs: DASHBOARD_CACHE_MS });
-  const cachedPerformanceLogs =
-    readApiCache("/api/performance-logs", { maxAgeMs: DASHBOARD_CACHE_MS }) || [];
-  const cachedCycles =
-    readApiCache("/api/recommendation-cycles", { maxAgeMs: DASHBOARD_CACHE_MS }) || [];
-  const hasCachedData = Boolean(cachedSummary || cachedLatest || cachedAssets);
-  const [summary, setSummary] = useState(cachedSummary);
-  const [latest, setLatest] = useState(cachedLatest);
-  const [assets, setAssets] = useState(cachedAssets || []);
-  const [performanceLogs, setPerformanceLogs] = useState(cachedPerformanceLogs);
-  const [recommendationCycles, setRecommendationCycles] = useState(cachedCycles);
-  const [isLoading, setIsLoading] = useState(!hasCachedData);
+  const [dashboard, setDashboard] = useState(readDashboardCache);
+  const { summary, report, assets, performanceLogs, recommendationCycles, fresh, hasData } =
+    dashboard;
+  const [isLoading, setIsLoading] = useState(!hasData);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [snapshotStatus, setSnapshotStatus] = useState("");
   const [chartRange, setChartRange] = useState("7d");
-  const lastRefreshAt = useRef(0);
+  const lastRefreshAt = useRef(Date.now());
+  const refreshSequence = useRef(0);
 
   function loadDashboard({ background = false } = {}) {
+    refreshSequence.current += 1;
+    const sequence = refreshSequence.current;
     lastRefreshAt.current = Date.now();
     if (background) {
       setIsRefreshing(true);
@@ -57,21 +88,29 @@ export default function Dashboard() {
     }
     return Promise.all([
       api.portfolio.summary(),
-      api.reports.latest(),
+      loadDashboardReport(),
       api.assets.list(),
       api.performanceLogs.list(),
       api.recommendationCycles.list(),
     ])
-      .then(([portfolio, reports, assetList, performanceLogList, cycleList]) => {
-        setSummary(portfolio);
-        setLatest(reports);
-        setAssets(assetList);
-        setPerformanceLogs(performanceLogList);
-        setRecommendationCycles(cycleList);
+      .then(([summary, report, assets, performanceLogs, recommendationCycles]) => {
+        if (sequence !== refreshSequence.current) return;
+        setDashboard({
+          summary,
+          report,
+          assets,
+          performanceLogs,
+          recommendationCycles,
+          fresh: true,
+          hasData: true,
+        });
         setError("");
       })
-      .catch((err) => setError(err.message))
+      .catch((err) => {
+        if (sequence === refreshSequence.current) setError(err.message);
+      })
       .finally(() => {
+        if (sequence !== refreshSequence.current) return;
         setIsLoading(false);
         setIsRefreshing(false);
       });
@@ -83,7 +122,7 @@ export default function Dashboard() {
     setIsRefreshing(true);
     try {
       const result = await api.portfolio.snapshot();
-      setSummary(result.summary);
+      setDashboard((current) => ({ ...current, summary: result.summary }));
       setSnapshotStatus(
         result.snapshot
           ? "현재 환율과 시세 기준으로 자산 스냅샷을 저장했습니다."
@@ -98,13 +137,8 @@ export default function Dashboard() {
   }
 
   useEffect(() => {
-    const cacheFresh =
-      isApiCacheFresh("/api/portfolio/summary", DASHBOARD_CACHE_MS) &&
-      isApiCacheFresh("/api/reports/latest", DASHBOARD_CACHE_MS) &&
-      isApiCacheFresh("/api/assets", DASHBOARD_CACHE_MS) &&
-      isApiCacheFresh("/api/performance-logs", DASHBOARD_CACHE_MS);
-    if (!cacheFresh) {
-      loadDashboard({ background: hasCachedData });
+    if (!fresh) {
+      loadDashboard({ background: hasData });
     }
 
     function refreshOnReturn() {
@@ -116,6 +150,7 @@ export default function Dashboard() {
     window.addEventListener("focus", refreshOnReturn);
     document.addEventListener("visibilitychange", refreshOnReturn);
     return () => {
+      refreshSequence.current += 1;
       window.removeEventListener("focus", refreshOnReturn);
       document.removeEventListener("visibilitychange", refreshOnReturn);
     };
@@ -123,7 +158,6 @@ export default function Dashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const report = pickReportWithStrategies(latest);
   const content = report?.content || {};
   const strategies = content.asset_strategies || [];
   const reportPerformanceLogs = logsForReport(performanceLogs, report?.id);

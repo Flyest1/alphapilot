@@ -28,7 +28,7 @@ class PortfolioService:
 
     def get_summary(self) -> PortfolioSummaryResponse:
         assets = held_assets(self.repository.list_assets())
-        latest_report = self.repository.get_latest_report()
+        latest_summary = self.repository.get_latest_report_summary()
         app_settings = resolve_application_settings(
             self.repository.get_settings(),
             get_env_application_defaults(),
@@ -155,12 +155,6 @@ class PortfolioService:
         for row in rows:
             weight = (row["market_value"] / total_value * 100) if total_value and complete else 0.0
             allocation.append({**row, "weight": round(weight, 2) if complete else None})
-
-        latest_summary = None
-        if latest_report:
-            latest_summary = latest_report.get("summary")
-            if not latest_summary and isinstance(latest_report.get("content"), dict):
-                latest_summary = latest_report["content"].get("market_summary", {}).get("summary")
 
         exposures = self._exposures(allocation, app_settings.target_max_asset_pct)
         drift = self._allocation_drift(totals, total_value, app_settings)

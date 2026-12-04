@@ -7,6 +7,7 @@ from postgrest import SyncPostgrestClient
 
 from app.db.supabase_client import InMemoryRepository, SupabaseRepository
 from app.main import create_app
+from app.services.portfolio_service import PortfolioService
 
 
 def test_report_list_keeps_display_data_but_details_keep_full_input_snapshot():
@@ -127,3 +128,39 @@ def test_history_pages_use_market_and_stable_cursor_while_new_reports_arrive():
         {"limit": 0},
     ]:
         assert client.get("/api/reports", params=invalid).status_code == 422
+
+
+def test_portfolio_summary_reads_only_latest_summary_text_including_legacy_fallback():
+    # Use the actual PostgREST query builder to guard against selecting raw snapshots again.
+    def handle(request):
+        assert (
+            request.url.params["select"]
+            == "summary,market_summary_text:content->market_summary->>summary"
+        )
+        assert request.url.params["limit"] == "1"
+        assert request.url.params["order"] == "created_at.desc,id.desc"
+        return httpx.Response(200, json=[{"summary": "", "market_summary_text": "legacy summary"}])
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as http_client:
+        client = SyncPostgrestClient("https://example.test/rest/v1", http_client=http_client)
+        repo = SupabaseRepository(client=SimpleNamespace(table=client.from_))
+        assert repo.get_latest_report_summary() == "legacy summary"
+
+    local = InMemoryRepository()
+    assert PortfolioService(local).get_summary().latest_report_summary is None
+    local.create_report(
+        {
+            "created_at": "2026-11-01T12:00:00Z",
+            "summary": "",
+            "content": {"market_summary": {"summary": "fallback"}},
+        }
+    )
+    assert PortfolioService(local).get_summary().latest_report_summary == "fallback"
+    local.create_report(
+        {
+            "created_at": "2026-11-02T12:00:00Z",
+            "summary": "preferred",
+            "content": {"market_summary": {"summary": "other"}},
+        }
+    )
+    assert PortfolioService(local).get_summary().latest_report_summary == "preferred"
