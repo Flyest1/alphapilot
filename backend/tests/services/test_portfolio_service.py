@@ -1,3 +1,4 @@
+from threading import Event
 from types import SimpleNamespace
 
 import pandas as pd
@@ -156,10 +157,19 @@ def test_portfolio_summary_prefers_saved_snapshots_for_value_history(monkeypatch
     assert summary.value_history[-1]["daily_profit_loss"] == 200
 
 
-def test_portfolio_summary_refreshes_usd_krw_rate_when_available():
+def test_portfolio_summary_preloads_prices_while_waiting_for_fresh_fx():
+    fx_started = Event()
+    prices_ready = Event()
+
     class FxMarketData(FakeMarketData):
         def fetch_usd_krw_rate(self, fallback=None):
+            fx_started.set()
+            assert prices_ready.wait(timeout=3)
             return 1388.123456
+
+        def preload_price_histories(self, assets):
+            assert fx_started.wait(timeout=3)
+            prices_ready.set()
 
     repo = InMemoryRepository()
     repo.upsert_settings({"usd_krw_rate": 1400})
@@ -168,6 +178,19 @@ def test_portfolio_summary_refreshes_usd_krw_rate_when_available():
 
     assert summary.usd_krw_rate == 1388.1235
     assert repo.get_settings()["usd_krw_rate"] == 1388.1235
+
+
+def test_portfolio_summary_uses_stored_rate_when_fx_lookup_fails():
+    class UnavailableFx(FakeMarketData):
+        def fetch_usd_krw_rate(self, fallback=None):
+            raise TimeoutError("FX provider timed out")
+
+    repo = InMemoryRepository()
+    repo.upsert_settings({"usd_krw_rate": 1375})
+    summary = PortfolioService(repo, UnavailableFx()).get_summary()
+
+    assert summary.usd_krw_rate == 1375
+    assert repo.get_settings()["usd_krw_rate"] == 1375
 
 
 def test_portfolio_snapshot_uses_current_summary_without_ai():

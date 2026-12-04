@@ -1,3 +1,4 @@
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from math import isfinite
 from typing import Any
@@ -27,13 +28,22 @@ class PortfolioService:
         self.market_data_service = market_data_service
 
     def get_summary(self) -> PortfolioSummaryResponse:
-        assets = held_assets(self.repository.list_assets())
-        latest_summary = self.repository.get_latest_report_summary()
         app_settings = resolve_application_settings(
             self.repository.get_settings(),
             get_env_application_defaults(),
         )
-        usd_krw_rate = self._resolve_usd_krw_rate(app_settings)
+        fallback_rate = round(float(app_settings.usd_krw_rate), 4)
+        fetch_fx = getattr(self.market_data_service, "fetch_usd_krw_rate", None)
+        # Only the provider call runs in the worker. Repository reads and FX persistence
+        # stay on the request thread, and valuation uses the resolved rate from this request.
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            fx_quote = executor.submit(fetch_fx, fallback_rate) if fetch_fx is not None else None
+            assets = held_assets(self.repository.list_assets())
+            latest_summary = self.repository.get_latest_report_summary()
+            preload = getattr(self.market_data_service, "preload_price_histories", None)
+            if preload is not None:
+                preload(assets)
+            usd_krw_rate = self._resolve_usd_krw_rate(app_settings, fallback_rate, fx_quote)
         rows = []
         history_inputs = []
         totals = {
@@ -46,9 +56,6 @@ class PortfolioService:
             "cash_value": 0.0,
         }
 
-        preload = getattr(self.market_data_service, "preload_price_histories", None)
-        if preload is not None:
-            preload(assets)
         for asset in assets:
             quantity = float(asset.get("quantity") or 0)
             avg_price = float(asset.get("avg_price") or 0)
@@ -411,14 +418,13 @@ class PortfolioService:
         )
         return {"snapshot": snapshot, "summary": summary.model_dump(mode="json")}
 
-    def _resolve_usd_krw_rate(self, app_settings: Any) -> float:
-        fallback_rate = round(float(app_settings.usd_krw_rate), 4)
-        if self.market_data_service is None or not hasattr(
-            self.market_data_service, "fetch_usd_krw_rate"
-        ):
+    def _resolve_usd_krw_rate(
+        self, app_settings: Any, fallback_rate: float, fx_quote: Future[float | None] | None
+    ) -> float:
+        if fx_quote is None:
             return fallback_rate
         try:
-            latest_rate = self.market_data_service.fetch_usd_krw_rate(fallback_rate)
+            latest_rate = fx_quote.result()
             if latest_rate is None or float(latest_rate) <= 0:
                 return fallback_rate
             resolved_rate = round(float(latest_rate), 4)
