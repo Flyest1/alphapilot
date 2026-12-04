@@ -119,7 +119,7 @@ def test_regular_close_elapsed_is_not_finality_certification():
     assert late["exchange_calendar_verified"] is False
 
 
-def test_cold_portfolio_batches_only_uncached_held_quotes_and_reuses_full_history(monkeypatch):
+def test_cold_portfolio_batches_held_quotes_and_keeps_report_lineage_separate(monkeypatch):
     repo, yf = InMemoryRepository(), FakeYf()
     initial = build_service(repo, yf)
     original = initial.fetch_price_history("US", "BRK.B")
@@ -135,7 +135,7 @@ def test_cold_portfolio_batches_only_uncached_held_quotes_and_reuses_full_histor
         )
     singles, batches = [], []
     old_read = repo.get_market_data_cache
-    read_many = repo.get_market_data_cache_rows
+    read_many = repo.get_portfolio_price_rows
 
     def single(key):
         singles.append(key)
@@ -146,7 +146,7 @@ def test_cold_portfolio_batches_only_uncached_held_quotes_and_reuses_full_histor
         return read_many(keys)
 
     monkeypatch.setattr(repo, "get_market_data_cache", single)
-    monkeypatch.setattr(repo, "get_market_data_cache_rows", batch)
+    monkeypatch.setattr(repo, "get_portfolio_price_rows", batch)
     cold = build_service(repo, yf)
     monkeypatch.setattr(cold, "fetch_usd_krw_rate", lambda fallback: fallback)
     summary = PortfolioService(repo, cold).get_summary()
@@ -154,11 +154,17 @@ def test_cold_portfolio_batches_only_uncached_held_quotes_and_reuses_full_histor
     assert batches == [["US:BRK-B:180:2:2026-06-05", "US:NEW:180:2:2026-06-05"]]
     assert "US:BRK-B:180:2:2026-06-05" not in singles
     assert yf.calls == 2
+    quote = cold.fetch_portfolio_price("US", "BRK.B")
+    assert quote.price_lineage == {}
+    assert list(quote.dataframe.columns) == ["close"]
+    assert PortfolioService(repo, cold).get_summary() == summary
+    assert len(batches) == 1
     restored = cold.fetch_price_history("US", "BRK.B")
     pd.testing.assert_frame_equal(
         original.dataframe, restored.dataframe, check_freq=False, check_dtype=False
     )
     assert restored.price_lineage == original.price_lineage
+    assert cold.fetch_portfolio_price("US", "BRK.B") is restored
     assert PortfolioService(repo, cold).get_summary() == summary
     assert len(batches) == 1
 
@@ -171,8 +177,8 @@ def test_failed_batch_still_uses_individual_persistent_quotes(monkeypatch):
     def failed_batch(_keys):
         raise TimeoutError("batch unavailable")
 
-    monkeypatch.setattr(repo, "get_market_data_cache_rows", failed_batch)
-    service.preload_price_histories([{"market": "US", "ticker": "AAPL"}])
+    monkeypatch.setattr(repo, "get_portfolio_price_rows", failed_batch)
+    service.preload_portfolio_prices([{"market": "US", "ticker": "AAPL"}])
     recovered = service.fetch_price_history("US", "AAPL")
     assert recovered.price_lineage == saved.price_lineage
     assert recovered.current_price == saved.current_price

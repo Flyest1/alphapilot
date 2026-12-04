@@ -18,7 +18,7 @@ from app.utils.logging import log_external_failure
 from app.utils.tickers import is_kr_listed_etf
 from app.services.market_price_lineage import collect_price_lineage
 
-PRICE_CACHE_BATCH_SIZE = 32
+PORTFOLIO_PRICE_BATCH_SIZE = 64
 KR_YFINANCE_SUFFIXES = (".KS", ".KQ")
 MARKET_TIMEZONES = {"pykrx": ZoneInfo("Asia/Seoul"), "yfinance": ZoneInfo("America/New_York")}
 _QUIET_LOGGING_LOCK = threading.Lock()
@@ -96,6 +96,8 @@ class MarketDataService:
         # 콜드스타트 직후 외부 시세 재호출 폭주를 막는다.
         self.repository = repository
         self._price_cache: dict[tuple[str, str, int, int, str], MarketDataResult] = {}
+        # Portfolio projections have no source lineage and must never serve report callers.
+        self._portfolio_prices: dict[tuple[str, str, int, int, str], MarketDataResult] = {}
         self._sector_cache: dict[tuple[str, str], str | None] = {}
         self._event_cache: dict[tuple[str, int, str], dict[str, Any]] = {}
 
@@ -110,8 +112,8 @@ class MarketDataService:
             self.now_provider().date().isoformat(),
         )
 
-    def preload_price_histories(self, assets: list[dict[str, Any]]) -> None:
-        """Restore held quotes in bounded reads; leave misses to fetch_price_history."""
+    def preload_portfolio_prices(self, assets: list[dict[str, Any]]) -> None:
+        """Restore valuation inputs without downloading raw source bars for every holding."""
         if self.repository is None:
             return
         pending = {}
@@ -124,13 +126,13 @@ class MarketDataService:
             ):
                 continue
             key = self._price_cache_key(market, ticker, 180, 2)
-            if key not in self._price_cache:
+            if key not in self._price_cache and key not in self._portfolio_prices:
                 pending[self._persistent_cache_key(key)] = key
         cache_keys = list(pending)
-        for start in range(0, len(cache_keys), PRICE_CACHE_BATCH_SIZE):
+        for start in range(0, len(cache_keys), PORTFOLIO_PRICE_BATCH_SIZE):
             try:
-                rows = self.repository.get_market_data_cache_rows(
-                    cache_keys[start : start + PRICE_CACHE_BATCH_SIZE]
+                rows = self.repository.get_portfolio_price_rows(
+                    cache_keys[start : start + PORTFOLIO_PRICE_BATCH_SIZE]
                 )
             except Exception as exc:
                 log_external_failure("market_data_cache", exc, {"operation": "batch_read"})
@@ -140,7 +142,15 @@ class MarketDataService:
                 if key is not None and key not in self._price_cache:
                     result = self._deserialize_price_history(row)
                     if result is not None:
-                        self._price_cache.setdefault(key, result)
+                        result.dataframe = result.dataframe.filter(items=["close"])
+                        self._portfolio_prices.setdefault(key, result)
+
+    def fetch_portfolio_price(self, market: str, ticker: str) -> MarketDataResult:
+        key = self._price_cache_key(market, ticker, 180, 2)
+        cached = self._price_cache.get(key) or self._portfolio_prices.get(key)
+        if cached is not None:
+            return cached
+        return self.fetch_price_history(market, ticker)
 
     def fetch_price_history(
         self,
@@ -477,11 +487,10 @@ class MarketDataService:
         except Exception as exc:
             log_external_failure("market_data_cache", exc, {"operation": "read"})
             return None
-        return self._deserialize_price_history(row)
+        return self._deserialize_price_history((row or {}).get("payload"))
 
     @staticmethod
-    def _deserialize_price_history(row: dict[str, Any] | None) -> MarketDataResult | None:
-        payload = (row or {}).get("payload")
+    def _deserialize_price_history(payload: dict[str, Any] | None) -> MarketDataResult | None:
         if not payload:
             return None
         try:

@@ -167,7 +167,7 @@ def test_portfolio_summary_preloads_prices_while_waiting_for_fresh_fx():
             assert prices_ready.wait(timeout=3)
             return 1388.123456
 
-        def preload_price_histories(self, assets):
+        def preload_portfolio_prices(self, assets):
             assert fx_started.wait(timeout=3)
             prices_ready.set()
 

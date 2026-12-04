@@ -40,7 +40,7 @@ class PortfolioService:
             fx_quote = executor.submit(fetch_fx, fallback_rate) if fetch_fx is not None else None
             assets = held_assets(self.repository.list_assets())
             latest_summary = self.repository.get_latest_report_summary()
-            preload = getattr(self.market_data_service, "preload_price_histories", None)
+            preload = getattr(self.market_data_service, "preload_portfolio_prices", None)
             if preload is not None:
                 preload(assets)
             usd_krw_rate = self._resolve_usd_krw_rate(app_settings, fallback_rate, fx_quote)
@@ -444,7 +444,10 @@ class PortfolioService:
         if asset.get("market") == "CASH" or self.market_data_service is None:
             return None
         try:
-            return self.market_data_service.fetch_price_history(asset["market"], asset["ticker"])
+            fetch = getattr(self.market_data_service, "fetch_portfolio_price", None)
+            if fetch is None:
+                fetch = self.market_data_service.fetch_price_history
+            return fetch(asset["market"], asset["ticker"])
         except Exception as exc:
             log_external_failure(
                 "market_data",
