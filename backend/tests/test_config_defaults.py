@@ -143,3 +143,17 @@ def test_fx_refresh_inserts_resolved_settings_when_no_row_exists():
     assert stored["usd_krw_rate"] == 1390.0
     assert stored["risk_profile"] == "aggressive"
     assert stored["ai_model"] == resolved.ai_model
+
+
+def test_fx_refresh_rechecks_settings_if_observed_row_was_replaced():
+    from app.config import persist_usd_krw_rate, resolve_application_settings
+    from app.db.supabase_client import InMemoryRepository
+
+    repository = InMemoryRepository()
+    replacement = repository.upsert_settings({"risk_profile": "aggressive"})
+    resolved = resolve_application_settings({"risk_profile": "conservative"}, {})
+    saved = persist_usd_krw_rate(repository, resolved, 1390, settings_id="previous-row")
+
+    assert saved["id"] == replacement["id"]
+    assert saved["risk_profile"] == "aggressive"
+    assert saved["usd_krw_rate"] == 1390

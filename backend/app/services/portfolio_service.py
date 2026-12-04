@@ -29,22 +29,30 @@ class PortfolioService:
         self.market_data_service = market_data_service
 
     def get_summary(self) -> PortfolioSummaryResponse:
-        app_settings = resolve_application_settings(
-            self.repository.get_settings(),
-            get_env_application_defaults(),
-        )
-        fallback_rate = round(float(app_settings.usd_krw_rate), 4)
         fetch_fx = getattr(self.market_data_service, "fetch_usd_krw_rate", None)
         # Only the provider call runs in the worker. Repository reads and FX persistence
         # stay on the request thread, and valuation uses the resolved rate from this request.
         with ThreadPoolExecutor(max_workers=1) as executor:
-            fx_quote = executor.submit(fetch_fx, fallback_rate) if fetch_fx is not None else None
+            fx_quote = executor.submit(fetch_fx, None) if fetch_fx is not None else None
+            settings_row = self.repository.get_settings()
+            app_settings = resolve_application_settings(
+                settings_row, get_env_application_defaults()
+            )
             assets = held_assets(self.repository.list_assets())
             latest_summary = self.repository.get_latest_report_summary()
             preload = getattr(self.market_data_service, "preload_portfolio_prices", None)
             if preload is not None:
                 preload(assets)
-            usd_krw_rate = self._resolve_usd_krw_rate(app_settings, fallback_rate, fx_quote)
+            quotes = []
+            for asset in assets:
+                result = self._price_result(asset)
+                quotes.append((asset, result, self._current_price(asset, result)))
+            valued_count = sum(price is not None for _, _, price in quotes)
+            complete = valued_count == len(quotes)
+            value_history = self._snapshot_value_history() if complete else []
+            usd_krw_rate = self._resolve_usd_krw_rate(
+                app_settings, (settings_row or {}).get("id"), fx_quote
+            )
         rows = []
         history_inputs = []
         totals = {
@@ -57,14 +65,12 @@ class PortfolioService:
             "cash_value": 0.0,
         }
 
-        for asset in assets:
+        for asset, price_result, current_price_native in quotes:
             quantity = float(asset.get("quantity") or 0)
             avg_price = float(asset.get("avg_price") or 0)
             currency = self._asset_currency(asset)
             fx_rate = self._fx_rate(asset, currency, usd_krw_rate)
             cost_native = quantity * avg_price
-            price_result = self._price_result(asset)
-            current_price_native = self._current_price(asset, avg_price, price_result)
             available = current_price_native is not None
             value_native = quantity * current_price_native if available else 0.0
             cost = cost_native * fx_rate
@@ -125,8 +131,6 @@ class PortfolioService:
             )
             history_inputs.append((asset, quantity, fx_rate, value, price_result))
 
-        complete = all(row["valuation_status"] == "current" for row in rows)
-        valued_count = sum(row["valuation_status"] == "current" for row in rows)
         for row in rows:
             if row["valuation_status"] != "current":
                 for key in (
@@ -161,12 +165,9 @@ class PortfolioService:
         exposures = self._exposures(allocation, app_settings.target_max_asset_pct)
         drift = self._allocation_drift(totals, total_value, app_settings)
 
-        value_history = []
-        if complete:
-            value_history = self._snapshot_value_history()
-            if len(value_history) < 2:
-                sources = [self._value_history_source(*inputs) for inputs in history_inputs]
-                value_history = self._portfolio_value_history(sources)
+        if complete and len(value_history) < 2:
+            sources = [self._value_history_source(*inputs) for inputs in history_inputs]
+            value_history = self._portfolio_value_history(sources)
 
         return PortfolioSummaryResponse(
             valuation_status=(
@@ -420,8 +421,9 @@ class PortfolioService:
         return {"snapshot": snapshot, "summary": summary.model_dump(mode="json")}
 
     def _resolve_usd_krw_rate(
-        self, app_settings: Any, fallback_rate: float, fx_quote: Future[float | None] | None
+        self, app_settings: Any, settings_id: str | None, fx_quote: Future[float | None] | None
     ) -> float:
+        fallback_rate = round(float(app_settings.usd_krw_rate), 4)
         if fx_quote is None:
             return fallback_rate
         wait_started = perf_counter()
@@ -435,7 +437,9 @@ class PortfolioService:
             resolved_rate = round(float(latest_rate), 4)
             if abs(resolved_rate - fallback_rate) < 0.0001:
                 return resolved_rate
-            persist_usd_krw_rate(self.repository, app_settings, resolved_rate)
+            persist_usd_krw_rate(
+                self.repository, app_settings, resolved_rate, settings_id=settings_id
+            )
             return resolved_rate
         except Exception as exc:
             log_external_failure(
@@ -478,11 +482,9 @@ class PortfolioService:
         except (AttributeError, TypeError, ValueError):
             return None
 
-    def _current_price(
-        self, asset: dict[str, Any], fallback: float, price_result: Any | None
-    ) -> float | None:
+    def _current_price(self, asset: dict[str, Any], price_result: Any | None) -> float | None:
         if asset.get("market") == "CASH":
-            return fallback
+            return float(asset.get("avg_price") or 0)
         try:
             if (
                 price_result

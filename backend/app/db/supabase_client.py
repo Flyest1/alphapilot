@@ -66,6 +66,8 @@ class Repository(Protocol):
 
     def get_settings(self) -> dict[str, Any] | None: ...
 
+    def update_settings(self, settings_id: str, data: dict[str, Any]) -> dict[str, Any] | None: ...
+
     def upsert_settings(self, data: dict[str, Any]) -> dict[str, Any]: ...
 
     def report_page(
@@ -601,6 +603,11 @@ class InMemoryRepository:
 
     def get_settings(self) -> dict[str, Any] | None:
         return deepcopy(self.settings) if self.settings else None
+
+    def update_settings(self, settings_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
+        if self.settings is None or self.settings["id"] != settings_id:
+            return None
+        return self.upsert_settings(data)
 
     def upsert_settings(self, data: dict[str, Any]) -> dict[str, Any]:
         now = _now_iso()
@@ -1365,11 +1372,18 @@ class SupabaseRepository:
     def upsert_settings(self, data: dict[str, Any]) -> dict[str, Any]:
         existing = self.get_settings()
         if existing:
-            builder = self.client.table("settings").update(_touched(data)).eq("id", existing["id"])
-        else:
-            builder = self.client.table("settings").insert(data)
+            updated = self.update_settings(existing["id"], data)
+            if updated is not None:
+                return updated
+            raise RuntimeError("Settings row disappeared during update")
+        builder = self.client.table("settings").insert(data)
         rows = self._run(builder, {"operation": "upsert_settings"})
         return rows[0]
+
+    def update_settings(self, settings_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
+        builder = self.client.table("settings").update(_touched(data)).eq("id", settings_id)
+        rows = self._run(builder, {"operation": "update_settings"})
+        return rows[0] if rows else None
 
     def recent_report_generations(self, report_type: str, limit: int) -> list[dict[str, Any]]:
         query = (

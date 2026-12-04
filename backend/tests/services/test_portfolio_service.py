@@ -157,26 +157,41 @@ def test_portfolio_summary_prefers_saved_snapshots_for_value_history(monkeypatch
     assert summary.value_history[-1]["daily_profit_loss"] == 200
 
 
-def test_portfolio_summary_preloads_prices_while_waiting_for_fresh_fx():
+def test_portfolio_summary_reads_settings_prices_and_snapshots_while_waiting_for_fx():
     fx_started = Event()
     prices_ready = Event()
+    snapshots_ready = Event()
+
+    class TimedRepository(InMemoryRepository):
+        settings_reads = 0
+
+        def get_settings(self):
+            assert fx_started.wait(timeout=3)
+            self.settings_reads += 1
+            return super().get_settings()
+
+        def list_portfolio_snapshots(self, **kwargs):
+            assert prices_ready.is_set()
+            snapshots_ready.set()
+            return super().list_portfolio_snapshots(**kwargs)
 
     class FxMarketData(FakeMarketData):
         def fetch_usd_krw_rate(self, fallback=None):
             fx_started.set()
-            assert prices_ready.wait(timeout=3)
+            assert snapshots_ready.wait(timeout=3)
             return 1388.123456
 
         def preload_portfolio_prices(self, assets):
             assert fx_started.wait(timeout=3)
             prices_ready.set()
 
-    repo = InMemoryRepository()
+    repo = TimedRepository()
     repo.upsert_settings({"usd_krw_rate": 1400})
 
     summary = PortfolioService(repo, FxMarketData()).get_summary()
 
     assert summary.usd_krw_rate == 1388.1235
+    assert repo.settings_reads == 1
     assert repo.get_settings()["usd_krw_rate"] == 1388.1235
 
 
