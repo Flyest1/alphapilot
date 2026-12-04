@@ -1,6 +1,7 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from math import isfinite
+from time import perf_counter
 from typing import Any
 
 from app.config import (
@@ -11,7 +12,7 @@ from app.config import (
 from app.db.supabase_client import Repository
 from app.models.portfolio import PortfolioSummaryResponse
 from app.utils.assets import held_assets
-from app.utils.logging import log_external_failure
+from app.utils.logging import log_external_failure, log_structured_event
 from app.utils.tickers import is_kr_listed_etf
 
 # 집중도 경고 임계치 (Phase 4-3). 단일 종목 임계치는 설정 target_max_asset_pct를 따른다.
@@ -423,8 +424,12 @@ class PortfolioService:
     ) -> float:
         if fx_quote is None:
             return fallback_rate
+        wait_started = perf_counter()
         try:
-            latest_rate = fx_quote.result()
+            try:
+                latest_rate = fx_quote.result()
+            finally:
+                quote_ready = perf_counter()
             if latest_rate is None or float(latest_rate) <= 0:
                 return fallback_rate
             resolved_rate = round(float(latest_rate), 4)
@@ -439,6 +444,15 @@ class PortfolioService:
                 {"operation": "portfolio_usd_krw_rate"},
             )
             return fallback_rate
+        finally:
+            log_structured_event(
+                "portfolio",
+                "fx_resolution",
+                {
+                    "wait_ms": round((quote_ready - wait_started) * 1000, 1),
+                    "apply_ms": round((perf_counter() - quote_ready) * 1000, 1),
+                },
+            )
 
     def _price_result(self, asset: dict[str, Any]) -> Any | None:
         if asset.get("market") == "CASH" or self.market_data_service is None:
