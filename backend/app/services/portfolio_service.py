@@ -29,6 +29,15 @@ class PortfolioService:
         self.market_data_service = market_data_service
 
     def get_summary(self) -> PortfolioSummaryResponse:
+        stages: dict[str, float] = {}
+        checkpoint = perf_counter()
+
+        def mark(stage: str) -> None:
+            nonlocal checkpoint
+            now = perf_counter()
+            stages[stage] = round((now - checkpoint) * 1000, 1)
+            checkpoint = now
+
         fetch_fx = getattr(self.market_data_service, "fetch_usd_krw_rate", None)
         # Only the provider call runs in the worker. Repository reads and FX persistence
         # stay on the request thread, and valuation uses the resolved rate from this request.
@@ -38,21 +47,28 @@ class PortfolioService:
             app_settings = resolve_application_settings(
                 settings_row, get_env_application_defaults()
             )
+            mark("settings_ms")
             assets = held_assets(self.repository.list_assets())
+            mark("assets_ms")
             latest_summary = self.repository.get_latest_report_summary()
+            mark("latest_report_ms")
             preload = getattr(self.market_data_service, "preload_portfolio_prices", None)
             if preload is not None:
                 preload(assets)
+            mark("price_preload_ms")
             quotes = []
             for asset in assets:
                 result = self._price_result(asset)
                 quotes.append((asset, result, self._current_price(asset, result)))
             valued_count = sum(price is not None for _, _, price in quotes)
             complete = valued_count == len(quotes)
+            mark("held_quotes_ms")
             value_history = self._snapshot_value_history() if complete else []
+            mark("snapshots_ms")
             usd_krw_rate = self._resolve_usd_krw_rate(
                 app_settings, (settings_row or {}).get("id"), fx_quote
             )
+        mark("fx_resolution_ms")
         rows = []
         history_inputs = []
         totals = {
@@ -169,7 +185,7 @@ class PortfolioService:
             sources = [self._value_history_source(*inputs) for inputs in history_inputs]
             value_history = self._portfolio_value_history(sources)
 
-        return PortfolioSummaryResponse(
+        summary = PortfolioSummaryResponse(
             valuation_status=(
                 "complete" if complete else "partial" if valued_count else "unavailable"
             ),
@@ -227,6 +243,9 @@ class PortfolioService:
             total_net_profit_loss=round(net_totals["net_profit_loss"], 2) if complete else None,
             total_net_return_rate=round(net_totals["net_return_rate"], 2) if complete else None,
         )
+        mark("valuation_ms")
+        log_structured_event("portfolio", "summary_stages", stages)
+        return summary
 
     def _apply_cost_adjusted_returns(
         self,
