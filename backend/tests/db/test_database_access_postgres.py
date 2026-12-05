@@ -387,3 +387,40 @@ def test_dashboard_reads_keep_history_window_and_legacy_returns(database):
     """,
     )
     assert result.splitlines() == ["A:0", "recent"]
+
+
+def test_portfolio_close_projection_preserves_order_and_limits_access(database):
+    migration = (MIGRATIONS / "030_portfolio_close_frame.sql").read_text(encoding="utf-8")
+    query(database, "SET ROLE postgres;\n" + migration)
+    for role in ("anon", "authenticated"):
+        query(
+            database,
+            f"SET ROLE {role}; SELECT public.portfolio_close_frame("
+            "ROW('test', '{}'::jsonb, now())::public.market_data_cache)",
+            success=False,
+        )
+
+    dates = [f"2026-06-01T00:00:{i:02}.000Z" for i in range(42)]
+    frame = {
+        "columns": ["volume", "close"],
+        "index": dates,
+        "data": [[50, i / 7] for i in range(42)],
+    }
+
+    def project(encoded):
+        payload = json.dumps({"frame": encoded})
+        return query(
+            database,
+            "SET ROLE service_role; SELECT public.portfolio_close_frame("
+            f"ROW('test', '{payload}'::jsonb, now())::public.market_data_cache)",
+        )
+
+    result = json.loads(project(json.dumps(frame)))
+    assert result == {
+        "columns": ["close"],
+        "index": dates[-35:],
+        "data": [[i / 7] for i in range(7, 42)],
+    }
+    epoch_frame = json.dumps({**frame, "index": list(range(42))})
+    assert project(epoch_frame) == epoch_frame
+    assert project("invalid cache frame") == "invalid cache frame"

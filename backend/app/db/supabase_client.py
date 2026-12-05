@@ -15,8 +15,7 @@ from app.config import EnvironmentSettings, get_environment_settings, is_supabas
 from app.utils.logging import log_external_failure
 from app.utils.datetime import parse_iso_datetime, utc_now_iso
 
-_PORTFOLIO_PRICE_FIELDS = (
-    "frame",
+_PORTFOLIO_PRICE_METADATA = (
     "last_trading_date",
     "is_stale",
     "provider",
@@ -929,7 +928,8 @@ class InMemoryRepository:
                 rows.append(
                     {
                         "cache_key": key,
-                        **{k: deepcopy(payload.get(k)) for k in _PORTFOLIO_PRICE_FIELDS},
+                        "frame": payload.get("frame"),
+                        **{k: deepcopy(payload.get(k)) for k in _PORTFOLIO_PRICE_METADATA},
                     }
                 )
         return rows
@@ -1719,12 +1719,22 @@ class SupabaseRepository:
     def get_portfolio_price_rows(self, cache_keys: list[str]) -> list[dict[str, Any]]:
         if not cache_keys:
             return []
-        builder = (
-            self.client.table("market_data_cache")
-            .select("cache_key," + ",".join(f"{k}:payload->{k}" for k in _PORTFOLIO_PRICE_FIELDS))
-            .in_("cache_key", cache_keys)
-        )
-        return self._run(builder, {"operation": "get_portfolio_price_rows"})
+        metadata = ",".join(f"{k}:payload->{k}" for k in _PORTFOLIO_PRICE_METADATA)
+
+        def read(frame_field: str) -> list[dict[str, Any]]:
+            builder = (
+                self.client.table("market_data_cache")
+                .select(f"cache_key,frame:{frame_field},{metadata}")
+                .in_("cache_key", cache_keys)
+            )
+            return self._run(builder, {"operation": "get_portfolio_price_rows"})
+
+        try:
+            return read("portfolio_close_frame")
+        except Exception as exc:
+            if getattr(exc, "code", None) not in {"42703", "PGRST204"}:
+                raise
+            return read("payload->frame")
 
     def upsert_market_data_cache(self, cache_key: str, payload: dict[str, Any]) -> None:
         builder = self.client.table("market_data_cache").upsert(

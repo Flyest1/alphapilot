@@ -11,6 +11,7 @@ from app.config import (
 )
 from app.db.supabase_client import Repository
 from app.models.portfolio import PortfolioSummaryResponse
+from app.services.market_data_service import PORTFOLIO_HISTORY_BARS
 from app.utils.assets import held_assets
 from app.utils.logging import log_external_failure, log_structured_event
 from app.utils.tickers import is_kr_listed_etf
@@ -586,7 +587,7 @@ class PortfolioService:
             or "close" not in price_result.dataframe
         ):
             return {"kind": "unavailable", "current_value": None}
-        frame = price_result.dataframe.tail(35)
+        frame = price_result.dataframe.tail(PORTFOLIO_HISTORY_BARS)
         values = {
             index.date().isoformat(): round(float(row["close"]) * quantity * fx_rate, 2)
             for index, row in frame.iterrows()

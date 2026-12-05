@@ -117,7 +117,9 @@ def test_portfolio_close_frame_matches_full_reader_for_daily_change_and_chart(
     full = MarketDataService._deserialize_price_history(payload)
     projected = MarketDataService._deserialize_price_history(payload, portfolio_only=True)
 
-    pd.testing.assert_frame_equal(projected.dataframe, full.dataframe[["close"]], check_exact=True)
+    pd.testing.assert_frame_equal(
+        projected.dataframe, full.dataframe[["close"]].tail(35), check_exact=True
+    )
 
 
 def test_regular_close_elapsed_is_not_finality_certification():

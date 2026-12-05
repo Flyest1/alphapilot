@@ -19,6 +19,7 @@ from app.utils.tickers import is_kr_listed_etf
 from app.services.market_price_lineage import collect_price_lineage
 
 PORTFOLIO_PRICE_BATCH_SIZE = 64
+PORTFOLIO_HISTORY_BARS = 35
 KR_YFINANCE_SUFFIXES = (".KS", ".KQ")
 MARKET_TIMEZONES = {"pykrx": ZoneInfo("Asia/Seoul"), "yfinance": ZoneInfo("America/New_York")}
 _QUIET_LOGGING_LOCK = threading.Lock()
@@ -533,13 +534,13 @@ class MarketDataService:
         ):
             try:
                 frame.index = pd.to_datetime(frame.index, format="ISO8601")
-                return frame
+                return frame.tail(PORTFOLIO_HISTORY_BARS)
             except ValueError:
                 pass
         # Keep the original inference for older timestamp formats and numeric strings.
         frame = pd.read_json(StringIO(encoded), orient="split").filter(items=["close"])
         frame.index = pd.to_datetime(frame.index)
-        return frame
+        return frame.tail(PORTFOLIO_HISTORY_BARS)
 
     def _write_persistent_cache(
         self,
