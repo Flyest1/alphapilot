@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 import pandas as pd
+import pytest
 
 from app.db.supabase_client import InMemoryRepository
 from app.services.portfolio_service import PortfolioService
@@ -98,6 +99,25 @@ def test_legacy_cache_does_not_invent_price_lineage():
     result = build_service(repo, yf).fetch_price_history("US", "AAPL")
     assert result.price_lineage == {}
     assert yf.calls == 1
+
+
+@pytest.mark.parametrize(
+    ("date_format", "numeric_strings"), [("iso", False), ("epoch", False), ("iso", True)]
+)
+def test_portfolio_close_frame_matches_full_reader_for_daily_change_and_chart(
+    date_format, numeric_strings
+):
+    dates = pd.date_range("2026-03-01", periods=45, tz="America/New_York")
+    source = pd.DataFrame(
+        {"volume": range(45), "close": [0.0000051234 + i / 7 for i in range(45)]}, index=dates
+    )
+    if numeric_strings:
+        source["close"] = source["close"].astype(str)
+    payload = {"frame": source.to_json(orient="split", date_format=date_format)}
+    full = MarketDataService._deserialize_price_history(payload)
+    projected = MarketDataService._deserialize_price_history(payload, portfolio_only=True)
+
+    pd.testing.assert_frame_equal(projected.dataframe, full.dataframe[["close"]], check_exact=True)
 
 
 def test_regular_close_elapsed_is_not_finality_certification():

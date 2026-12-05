@@ -140,9 +140,8 @@ class MarketDataService:
             for row in rows:
                 key = pending.get(row["cache_key"])
                 if key is not None and key not in self._price_cache:
-                    result = self._deserialize_price_history(row)
+                    result = self._deserialize_price_history(row, portfolio_only=True)
                     if result is not None:
-                        result.dataframe = result.dataframe.filter(items=["close"])
                         self._portfolio_prices.setdefault(key, result)
 
     def fetch_portfolio_price(self, market: str, ticker: str) -> MarketDataResult:
@@ -490,12 +489,17 @@ class MarketDataService:
         return self._deserialize_price_history((row or {}).get("payload"))
 
     @staticmethod
-    def _deserialize_price_history(payload: dict[str, Any] | None) -> MarketDataResult | None:
+    def _deserialize_price_history(
+        payload: dict[str, Any] | None, *, portfolio_only: bool = False
+    ) -> MarketDataResult | None:
         if not payload:
             return None
         try:
-            frame = pd.read_json(StringIO(payload["frame"]), orient="split")
-            frame.index = pd.to_datetime(frame.index)
+            if portfolio_only:
+                frame = MarketDataService._portfolio_close_frame(payload["frame"])
+            else:
+                frame = pd.read_json(StringIO(payload["frame"]), orient="split")
+                frame.index = pd.to_datetime(frame.index)
             return MarketDataResult(
                 dataframe=frame,
                 last_trading_date=parse_iso_datetime(payload.get("last_trading_date")),
@@ -512,6 +516,30 @@ class MarketDataService:
         except Exception as exc:
             log_external_failure("market_data_cache", exc, {"operation": "deserialize"})
             return None
+
+    @staticmethod
+    def _portfolio_close_frame(encoded: str) -> pd.DataFrame:
+        # The cache writer serializes numeric OHLCV with ISO dates. Valuation only
+        # consumes closes, so skip pandas' per-column and per-axis type inference.
+        frame = pd.read_json(
+            StringIO(encoded), orient="split", dtype=False, convert_axes=False, convert_dates=False
+        ).filter(items=["close"])
+        if (
+            len(frame.index)
+            and isinstance(frame.index[0], str)
+            and "T" in frame.index[0]
+            and "close" in frame
+            and pd.api.types.is_numeric_dtype(frame["close"].dtype)
+        ):
+            try:
+                frame.index = pd.to_datetime(frame.index, format="ISO8601")
+                return frame
+            except ValueError:
+                pass
+        # Keep the original inference for older timestamp formats and numeric strings.
+        frame = pd.read_json(StringIO(encoded), orient="split").filter(items=["close"])
+        frame.index = pd.to_datetime(frame.index)
+        return frame
 
     def _write_persistent_cache(
         self,
