@@ -2,6 +2,7 @@ import logging
 import secrets
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from threading import Thread
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -102,11 +103,20 @@ def _upgrade_legacy_ai_model(
 
 @asynccontextmanager
 async def _advisory_job_lifespan(app: FastAPI):
+    env = get_environment_settings()
+    if env.app_env == "production":
+        # Load the local provider package while startup recovery runs. Quotes are
+        # still requested on demand and use that request's live exchange rate.
+        Thread(
+            target=app.state.market_data_service.prepare_yfinance,
+            name="prepare-yfinance",
+            daemon=True,
+        ).start()
     app.state.advisory_runner = AdvisoryJobRunner(
         app.state.advisory_jobs,
         app.state.advisory_dispatcher,
     )
-    if get_environment_settings().startup_recover_advisory_jobs:
+    if env.startup_recover_advisory_jobs:
         try:
             job_ids = app.state.advisory_jobs.recover_unfinished_jobs()
         except Exception:

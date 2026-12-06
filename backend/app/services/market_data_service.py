@@ -692,6 +692,12 @@ class MarketDataService:
             self.kr_provider = stock
         return self.kr_provider
 
+    def prepare_yfinance(self) -> None:
+        try:
+            self._yf_module()
+        except Exception as exc:
+            log_external_failure("yfinance", exc, {"operation": "startup_import"})
+
     def _yf_module(self) -> Any:
         if self.yf_module is None:
             import yfinance as yf

@@ -41,3 +41,15 @@ def test_startup_recovers_queued_advisory_job_once():
     assert completed is not None
     assert completed.status == "completed"
     assert calls == ["ai_beneficiaries"]
+
+
+def test_production_startup_prepares_the_local_quote_module(monkeypatch):
+    from threading import Event
+
+    monkeypatch.setenv("APP_ENV", "production")
+    app = create_app(repository=InMemoryRepository())
+    imported = Event()
+    monkeypatch.setattr(app.state.market_data_service, "_yf_module", imported.set)
+    with TestClient(app) as client:
+        assert client.get("/health").is_success
+        assert imported.wait(timeout=2)

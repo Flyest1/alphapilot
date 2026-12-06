@@ -164,3 +164,17 @@ def test_portfolio_summary_reads_only_latest_summary_text_including_legacy_fallb
         }
     )
     assert PortfolioService(local).get_summary().latest_report_summary == "preferred"
+
+
+def test_portfolio_overview_uses_one_read_only_request():
+    def handle(request):
+        assert request.method == "GET"
+        assert request.url.path == "/rest/v1/rpc/portfolio_overview_inputs"
+        return httpx.Response(
+            200, json=[{"settings_row": None, "asset_rows": [], "latest_summary": None}]
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as http_client:
+        client = SyncPostgrestClient("https://example.test/rest/v1", http_client=http_client)
+        repo = SupabaseRepository(client=SimpleNamespace(rpc=client.rpc))
+        assert repo.get_portfolio_overview_inputs() == (None, [], None)

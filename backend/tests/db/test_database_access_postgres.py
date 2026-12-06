@@ -424,3 +424,33 @@ def test_portfolio_close_projection_preserves_order_and_limits_access(database):
     epoch_frame = json.dumps({**frame, "index": list(range(42))})
     assert project(epoch_frame) == epoch_frame
     assert project("invalid cache frame") == "invalid cache frame"
+
+
+def test_portfolio_overview_uses_latest_report_and_one_settings_row(database):
+    migration = (MIGRATIONS / "031_portfolio_overview_inputs.sql").read_text(encoding="utf-8")
+    query(database, "SET ROLE postgres;\n" + migration)
+    for role in ("anon", "authenticated"):
+        query(
+            database,
+            f"SET ROLE {role}; SELECT * FROM public.portfolio_overview_inputs()",
+            success=False,
+        )
+
+    statements = """
+        BEGIN;
+        SET LOCAL ROLE postgres;
+        DELETE FROM public.settings;
+        DELETE FROM public.reports;
+        SET LOCAL ROLE service_role;
+        SELECT settings_row IS NULL AND latest_summary IS NULL AND
+               asset_rows->0->>'ticker' = 'SYNTHETIC' FROM public.portfolio_overview_inputs();
+        INSERT INTO public.reports(id,report_type,title,summary,content,created_at) VALUES
+          ('00000000-0000-0000-0000-000000000001','global','a','older','{}',now()),
+          ('00000000-0000-0000-0000-000000000002','global','b','',
+           '{"market_summary":{"summary":"fallback"}}',now());
+        SELECT latest_summary FROM public.portfolio_overview_inputs();
+        UPDATE public.reports SET summary='saved' WHERE title='b';
+        SELECT latest_summary FROM public.portfolio_overview_inputs();
+        ROLLBACK;
+    """
+    assert query(database, statements).splitlines() == ["t", "fallback", "saved"]

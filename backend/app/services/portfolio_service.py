@@ -44,15 +44,14 @@ class PortfolioService:
         # stay on the request thread, and valuation uses the resolved rate from this request.
         with ThreadPoolExecutor(max_workers=1) as executor:
             fx_quote = executor.submit(fetch_fx, None) if fetch_fx is not None else None
-            settings_row = self.repository.get_settings()
+            settings_row, asset_rows, latest_summary = (
+                self.repository.get_portfolio_overview_inputs()
+            )
             app_settings = resolve_application_settings(
                 settings_row, get_env_application_defaults()
             )
-            mark("settings_ms")
-            assets = held_assets(self.repository.list_assets())
-            mark("assets_ms")
-            latest_summary = self.repository.get_latest_report_summary()
-            mark("latest_report_ms")
+            assets = held_assets(asset_rows)
+            mark("overview_inputs_ms")
             preload = getattr(self.market_data_service, "preload_portfolio_prices", None)
             if preload is not None:
                 preload(assets)

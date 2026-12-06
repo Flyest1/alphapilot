@@ -81,6 +81,10 @@ class Repository(Protocol):
 
     def get_report(self, report_id: str) -> dict[str, Any] | None: ...
 
+    def get_portfolio_overview_inputs(
+        self,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str | None]: ...
+
     def get_latest_report_summary(self) -> str | None: ...
 
     def get_latest_report(self, report_type: str | None = None) -> dict[str, Any] | None: ...
@@ -644,6 +648,11 @@ class InMemoryRepository:
     def get_report(self, report_id: str) -> dict[str, Any] | None:
         row = self.reports.get(report_id)
         return deepcopy(row) if row else None
+
+    def get_portfolio_overview_inputs(
+        self,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str | None]:
+        return self.get_settings(), self.list_assets(), self.get_latest_report_summary()
 
     def get_latest_report_summary(self) -> str | None:
         rows = self.report_page(None, 1, None)
@@ -1430,6 +1439,13 @@ class SupabaseRepository:
         builder = self.client.table("reports").select("*").eq("id", report_id).limit(1)
         rows = self._run(builder, {"operation": "get_report", "report_id": report_id})
         return rows[0] if rows else None
+
+    def get_portfolio_overview_inputs(
+        self,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str | None]:
+        query = self.client.rpc("portfolio_overview_inputs", {}, get=True)
+        (row,) = self._run(query, {"operation": "get_portfolio_overview_inputs"})
+        return row["settings_row"], row["asset_rows"], row["latest_summary"]
 
     def get_latest_report_summary(self) -> str | None:
         query = (

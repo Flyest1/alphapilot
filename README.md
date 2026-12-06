@@ -205,6 +205,9 @@ HTTP로만 연결하면 브라우저 mixed-content 정책 때문에 API 호출�
 
 ## Supabase 설정
 
+운영 백엔드 배포 전에 `backend/app/db/migrations/031_portfolio_overview_inputs.sql`을 적용합니다.
+대시보드는 이 읽기 전용 함수로 설정, 보유 자산, 최신 리포트 요약을 한 번에 조회합니다.
+
 신규 프로젝트라면 Supabase SQL Editor에서 아래 파일 내용을 실행합니다.
 
 ```text
