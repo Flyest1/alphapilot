@@ -81,6 +81,12 @@ class Repository(Protocol):
 
     def get_report(self, report_id: str) -> dict[str, Any] | None: ...
 
+    def get_portfolio_overview_history(
+        self,
+    ) -> tuple[
+        dict[str, Any] | None, list[dict[str, Any]], str | None, list[dict[str, Any]] | None
+    ]: ...
+
     def get_portfolio_overview_inputs(
         self,
     ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str | None]: ...
@@ -165,7 +171,9 @@ class Repository(Protocol):
 
     def get_market_data_cache(self, cache_key: str) -> dict[str, Any] | None: ...
 
-    def get_portfolio_price_rows(self, cache_keys: list[str]) -> list[dict[str, Any]]: ...
+    def get_portfolio_price_rows(
+        self, cache_keys: list[str], *, daily_only: bool = False
+    ) -> list[dict[str, Any]]: ...
 
     def upsert_market_data_cache(self, cache_key: str, payload: dict[str, Any]) -> None: ...
 
@@ -649,6 +657,13 @@ class InMemoryRepository:
         row = self.reports.get(report_id)
         return deepcopy(row) if row else None
 
+    def get_portfolio_overview_history(
+        self,
+    ) -> tuple[
+        dict[str, Any] | None, list[dict[str, Any]], str | None, list[dict[str, Any]] | None
+    ]:
+        return (*self.get_portfolio_overview_inputs(), None)
+
     def get_portfolio_overview_inputs(
         self,
     ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str | None]:
@@ -929,7 +944,9 @@ class InMemoryRepository:
         row = self.market_data_cache.get(cache_key)
         return deepcopy(row) if row else None
 
-    def get_portfolio_price_rows(self, cache_keys: list[str]) -> list[dict[str, Any]]:
+    def get_portfolio_price_rows(
+        self, cache_keys: list[str], *, daily_only: bool = False
+    ) -> list[dict[str, Any]]:
         rows = []
         for key in cache_keys:
             if key in self.market_data_cache:
@@ -1440,6 +1457,22 @@ class SupabaseRepository:
         rows = self._run(builder, {"operation": "get_report", "report_id": report_id})
         return rows[0] if rows else None
 
+    def get_portfolio_overview_history(
+        self,
+    ) -> tuple[
+        dict[str, Any] | None, list[dict[str, Any]], str | None, list[dict[str, Any]] | None
+    ]:
+        query = self.client.rpc("portfolio_overview_history", {}, get=True)
+        try:
+            (row,) = self._run(query, {"operation": "get_portfolio_overview_history"})
+        except Exception as exc:
+            # History is optional for valuation; preserve the separate read and chart
+            # fallback on installations without the combined function or snapshot access.
+            if getattr(exc, "code", None) not in {"PGRST202", "42P01", "42501"}:
+                raise
+            return (*self.get_portfolio_overview_inputs(), None)
+        return row["settings_row"], row["asset_rows"], row["latest_summary"], row["snapshots"]
+
     def get_portfolio_overview_inputs(
         self,
     ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str | None]:
@@ -1732,7 +1765,9 @@ class SupabaseRepository:
         rows = self._run(builder, {"operation": "get_market_data_cache"})
         return rows[0] if rows else None
 
-    def get_portfolio_price_rows(self, cache_keys: list[str]) -> list[dict[str, Any]]:
+    def get_portfolio_price_rows(
+        self, cache_keys: list[str], *, daily_only: bool = False
+    ) -> list[dict[str, Any]]:
         if not cache_keys:
             return []
         metadata = ",".join(f"{k}:payload->{k}" for k in _PORTFOLIO_PRICE_METADATA)
@@ -1745,12 +1780,16 @@ class SupabaseRepository:
             )
             return self._run(builder, {"operation": "get_portfolio_price_rows"})
 
-        try:
-            return read("portfolio_close_frame")
-        except Exception as exc:
-            if getattr(exc, "code", None) not in {"42703", "PGRST204"}:
-                raise
-            return read("payload->frame")
+        projections = ["portfolio_close_frame"]
+        if daily_only:
+            projections.insert(0, "portfolio_daily_close_frame")
+        for field in projections:
+            try:
+                return read(field)
+            except Exception as exc:
+                if getattr(exc, "code", None) not in {"42703", "PGRST204"}:
+                    raise
+        return read("payload->frame")
 
     def upsert_market_data_cache(self, cache_key: str, payload: dict[str, Any]) -> None:
         builder = self.client.table("market_data_cache").upsert(

@@ -99,6 +99,7 @@ class MarketDataService:
         self._price_cache: dict[tuple[str, str, int, int, str], MarketDataResult] = {}
         # Portfolio projections have no source lineage and must never serve report callers.
         self._portfolio_prices: dict[tuple[str, str, int, int, str], MarketDataResult] = {}
+        self._daily_prices: dict[tuple[str, str, int, int, str], MarketDataResult] = {}
         self._sector_cache: dict[tuple[str, str], str | None] = {}
         self._event_cache: dict[tuple[str, int, str], dict[str, Any]] = {}
 
@@ -113,10 +114,13 @@ class MarketDataService:
             self.now_provider().date().isoformat(),
         )
 
-    def preload_portfolio_prices(self, assets: list[dict[str, Any]]) -> None:
+    def preload_portfolio_prices(
+        self, assets: list[dict[str, Any]], *, daily_only: bool = False
+    ) -> None:
         """Restore valuation inputs without downloading raw source bars for every holding."""
         if self.repository is None:
             return
+        target = self._daily_prices if daily_only else self._portfolio_prices
         pending = {}
         for asset in assets:
             market, ticker = asset.get("market"), asset.get("ticker")
@@ -127,13 +131,17 @@ class MarketDataService:
             ):
                 continue
             key = self._price_cache_key(market, ticker, 180, 2)
-            if key not in self._price_cache and key not in self._portfolio_prices:
+            if (
+                key not in self._price_cache
+                and key not in self._portfolio_prices
+                and key not in target
+            ):
                 pending[self._persistent_cache_key(key)] = key
         cache_keys = list(pending)
         for start in range(0, len(cache_keys), PORTFOLIO_PRICE_BATCH_SIZE):
             try:
                 rows = self.repository.get_portfolio_price_rows(
-                    cache_keys[start : start + PORTFOLIO_PRICE_BATCH_SIZE]
+                    cache_keys[start : start + PORTFOLIO_PRICE_BATCH_SIZE], daily_only=daily_only
                 )
             except Exception as exc:
                 log_external_failure("market_data_cache", exc, {"operation": "batch_read"})
@@ -143,11 +151,15 @@ class MarketDataService:
                 if key is not None and key not in self._price_cache:
                     result = self._deserialize_price_history(row, portfolio_only=True)
                     if result is not None:
-                        self._portfolio_prices.setdefault(key, result)
+                        target.setdefault(key, result)
 
-    def fetch_portfolio_price(self, market: str, ticker: str) -> MarketDataResult:
+    def fetch_portfolio_price(
+        self, market: str, ticker: str, *, daily_only: bool = False
+    ) -> MarketDataResult:
         key = self._price_cache_key(market, ticker, 180, 2)
         cached = self._price_cache.get(key) or self._portfolio_prices.get(key)
+        if cached is None and daily_only:
+            cached = self._daily_prices.get(key)
         if cached is not None:
             return cached
         return self.fetch_price_history(market, ticker)

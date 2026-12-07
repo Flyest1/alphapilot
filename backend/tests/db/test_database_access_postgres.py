@@ -454,3 +454,66 @@ def test_portfolio_overview_uses_latest_report_and_one_settings_row(database):
         ROLLBACK;
     """
     assert query(database, statements).splitlines() == ["t", "fallback", "saved"]
+
+
+def test_daily_closes_match_last_two_history_rows_with_legacy_fallback(database):
+    for file in ["030_portfolio_close_frame.sql", "032_portfolio_daily_closes.sql"]:
+        query(database, "SET ROLE postgres;\n" + (MIGRATIONS / file).read_text())
+    for role in ["anon", "authenticated"]:
+        query(
+            database,
+            f"SET ROLE {role}; SELECT public.portfolio_daily_close_frame("
+            "ROW('key','{}'::jsonb,now())::public.market_data_cache)",
+            success=False,
+        )
+    months = [f"2026-06-01T00:00:{i:02}.000Z" for i in range(40)]
+    for dates in [months, months[:1], list(range(40))]:
+        encoded = json.dumps(
+            {
+                "columns": ["volume", "close"],
+                "data": [[1, i / 7] for i in range(len(dates))],
+                "index": dates,
+            }
+        )
+        rows = json.loads(
+            query(
+                database,
+                "SET ROLE service_role; SELECT json_build_array(portfolio_daily_close_frame(m), "
+                "portfolio_close_frame(m)) FROM (SELECT ROW('key',"
+                f"'{json.dumps({'frame': encoded})}'::jsonb,now())::public.market_data_cache AS m) s",
+            )
+        )
+        daily, history = map(json.loads, rows)
+        if dates == list(range(40)):
+            assert daily == history == json.loads(encoded)
+        else:
+            assert daily["columns"] == history["columns"] == ["close"]
+            assert daily["index"] == history["index"][-2:] == dates[-2:]
+            assert daily["data"] == history["data"][-2:]
+
+
+def test_portfolio_overview_history_is_server_only_and_bounds_chart_rows(database):
+    for file in ["031_portfolio_overview_inputs.sql", "033_portfolio_overview_history.sql"]:
+        query(database, "SET ROLE postgres;\n" + (MIGRATIONS / file).read_text())
+    for role in ("anon", "authenticated"):
+        query(
+            database,
+            f"SET ROLE {role}; SELECT * FROM public.portfolio_overview_history()",
+            success=False,
+        )
+    rows = json.loads(
+        query(
+            database,
+            """
+        BEGIN;
+        SET LOCAL ROLE service_role;
+        DELETE FROM public.portfolio_snapshots;
+        INSERT INTO public.portfolio_snapshots(report_type, total_market_value, created_at)
+            SELECT 'global', i, now() + i * interval '1 minute' FROM generate_series(1,95) i;
+        SELECT snapshots FROM public.portfolio_overview_history();
+        ROLLBACK;
+    """,
+        )
+    )
+    assert [r["total_market_value"] for r in rows] == list(range(95, 5, -1))
+    assert set(rows[0]) == {"snapshot_date", "created_at", "report_type", "total_market_value"}

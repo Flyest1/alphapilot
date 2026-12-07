@@ -163,9 +163,9 @@ def test_cold_portfolio_batches_held_quotes_and_keeps_report_lineage_separate(mo
         singles.append(key)
         return old_read(key)
 
-    def batch(keys):
+    def batch(keys, **kwargs):
         batches.append(keys)
-        return read_many(keys)
+        return read_many(keys, **kwargs)
 
     monkeypatch.setattr(repo, "get_market_data_cache", single)
     monkeypatch.setattr(repo, "get_portfolio_price_rows", batch)
@@ -196,7 +196,7 @@ def test_failed_batch_still_uses_individual_persistent_quotes(monkeypatch):
     saved = build_service(repo, yf).fetch_price_history("US", "AAPL")
     service = build_service(repo, yf)
 
-    def failed_batch(_keys):
+    def failed_batch(_keys, **kwargs):
         raise TimeoutError("batch unavailable")
 
     monkeypatch.setattr(repo, "get_portfolio_price_rows", failed_batch)
@@ -204,4 +204,36 @@ def test_failed_batch_still_uses_individual_persistent_quotes(monkeypatch):
     recovered = service.fetch_price_history("US", "AAPL")
     assert recovered.price_lineage == saved.price_lineage
     assert recovered.current_price == saved.current_price
+    assert yf.calls == 1
+
+
+def test_daily_cache_can_upgrade_to_full_chart_history_without_provider_calls(monkeypatch):
+    repo, yf = InMemoryRepository(), FakeYf()
+    asset = {"market": "US", "ticker": "AAPL"}
+    build_service(repo, yf).fetch_price_history("US", "AAPL")
+    cold = build_service(repo, yf)
+    read = repo.get_portfolio_price_rows
+    modes = []
+
+    def projected(keys, *, daily_only):
+        import json
+
+        modes.append(daily_only)
+        rows = read(keys)
+        if daily_only:
+            for row in rows:
+                frame = json.loads(row["frame"])
+                for key in ("data", "index"):
+                    frame[key] = frame[key][-2:]
+                row["frame"] = json.dumps(frame)
+        return rows
+
+    monkeypatch.setattr(repo, "get_portfolio_price_rows", projected)
+    for daily in [True, True, False, True]:
+        cold.preload_portfolio_prices([asset], daily_only=daily)
+        result = cold.fetch_portfolio_price("US", "AAPL", daily_only=daily)
+        assert list(result.dataframe.close.tail(2)) == [4.5, 5.5]
+        if not daily:
+            assert len(result.dataframe) == 5
+    assert modes == [True, False]
     assert yf.calls == 1

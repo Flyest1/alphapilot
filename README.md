@@ -207,6 +207,8 @@ HTTP로만 연결하면 브라우저 mixed-content 정책 때문에 API 호출�
 
 운영 백엔드 배포 전에 `backend/app/db/migrations/031_portfolio_overview_inputs.sql`을 적용합니다.
 대시보드는 이 읽기 전용 함수로 설정, 보유 자산, 최신 리포트 요약을 한 번에 조회합니다.
+이어서 `032_portfolio_daily_closes.sql`과 `033_portfolio_overview_history.sql`을 적용합니다.
+대시보드는 저장된 스냅샷이 2개 이상이면 종목별 최근 종가 2개로 일간 변동을 계산하고, 스냅샷이 부족하면 최근 35개로 차트를 구성합니다.
 
 신규 프로젝트라면 Supabase SQL Editor에서 아래 파일 내용을 실행합니다.
 

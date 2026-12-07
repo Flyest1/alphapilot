@@ -171,18 +171,19 @@ def test_portfolio_summary_reads_settings_prices_and_snapshots_while_waiting_for
             return super().get_settings()
 
         def list_portfolio_snapshots(self, **kwargs):
-            assert prices_ready.is_set()
+            assert fx_started.wait(timeout=3)
             snapshots_ready.set()
             return super().list_portfolio_snapshots(**kwargs)
 
     class FxMarketData(FakeMarketData):
         def fetch_usd_krw_rate(self, fallback=None):
             fx_started.set()
-            assert snapshots_ready.wait(timeout=3)
+            assert prices_ready.wait(timeout=3)
             return 1388.123456
 
-        def preload_portfolio_prices(self, assets):
+        def preload_portfolio_prices(self, assets, *, daily_only):
             assert fx_started.wait(timeout=3)
+            assert snapshots_ready.is_set()
             prices_ready.set()
 
     repo = TimedRepository()

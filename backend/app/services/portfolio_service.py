@@ -44,27 +44,28 @@ class PortfolioService:
         # stay on the request thread, and valuation uses the resolved rate from this request.
         with ThreadPoolExecutor(max_workers=1) as executor:
             fx_quote = executor.submit(fetch_fx, None) if fetch_fx is not None else None
-            settings_row, asset_rows, latest_summary = (
-                self.repository.get_portfolio_overview_inputs()
+            settings_row, asset_rows, latest_summary, snapshots = (
+                self.repository.get_portfolio_overview_history()
             )
             app_settings = resolve_application_settings(
                 settings_row, get_env_application_defaults()
             )
             assets = held_assets(asset_rows)
             mark("overview_inputs_ms")
+            value_history = self._snapshot_value_history(snapshots)
+            daily_only = len(value_history) >= 2
+            mark("snapshots_ms")
             preload = getattr(self.market_data_service, "preload_portfolio_prices", None)
             if preload is not None:
-                preload(assets)
+                preload(assets, daily_only=daily_only)
             mark("price_preload_ms")
             quotes = []
             for asset in assets:
-                result = self._price_result(asset)
+                result = self._price_result(asset, daily_only=daily_only)
                 quotes.append((asset, result, self._current_price(asset, result)))
             valued_count = sum(price is not None for _, _, price in quotes)
             complete = valued_count == len(quotes)
             mark("held_quotes_ms")
-            value_history = self._snapshot_value_history() if complete else []
-            mark("snapshots_ms")
             usd_krw_rate = self._resolve_usd_krw_rate(
                 app_settings, (settings_row or {}).get("id"), fx_quote
             )
@@ -230,7 +231,7 @@ class PortfolioService:
                 key=lambda row: abs(row["daily_profit_loss"]),
                 reverse=True,
             ),
-            value_history=value_history,
+            value_history=value_history if complete else [],
             asset_allocation=allocation,
             asset_returns=rows,
             latest_report_summary=latest_summary,
@@ -477,14 +478,14 @@ class PortfolioService:
                 },
             )
 
-    def _price_result(self, asset: dict[str, Any]) -> Any | None:
+    def _price_result(self, asset: dict[str, Any], *, daily_only: bool = False) -> Any | None:
         if asset.get("market") == "CASH" or self.market_data_service is None:
             return None
         try:
             fetch = getattr(self.market_data_service, "fetch_portfolio_price", None)
-            if fetch is None:
-                fetch = self.market_data_service.fetch_price_history
-            return fetch(asset["market"], asset["ticker"])
+            if fetch is not None:
+                return fetch(asset["market"], asset["ticker"], daily_only=daily_only)
+            return self.market_data_service.fetch_price_history(asset["market"], asset["ticker"])
         except Exception as exc:
             log_external_failure(
                 "market_data",
@@ -642,16 +643,19 @@ class PortfolioService:
             previous_total = total
         return history
 
-    def _snapshot_value_history(self) -> list[dict[str, Any]]:
-        try:
-            snapshots = self.repository.list_portfolio_snapshots(limit=90, history_only=True)
-        except Exception as exc:
-            log_external_failure(
-                "portfolio_snapshots",
-                exc,
-                {"operation": "list_portfolio_snapshots"},
-            )
-            return []
+    def _snapshot_value_history(
+        self, snapshots: list[dict[str, Any]] | None = None
+    ) -> list[dict[str, Any]]:
+        if snapshots is None:
+            try:
+                snapshots = self.repository.list_portfolio_snapshots(limit=90, history_only=True)
+            except Exception as exc:
+                log_external_failure(
+                    "portfolio_snapshots",
+                    exc,
+                    {"operation": "list_portfolio_snapshots"},
+                )
+                return []
         rows = sorted(
             snapshots,
             key=lambda row: (
