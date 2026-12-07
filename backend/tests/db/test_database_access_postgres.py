@@ -480,7 +480,8 @@ def test_daily_closes_match_last_two_history_rows_with_legacy_fallback(database)
                 database,
                 "SET ROLE service_role; SELECT json_build_array(portfolio_daily_close_frame(m), "
                 "portfolio_close_frame(m)) FROM (SELECT ROW('key',"
-                f"'{json.dumps({'frame': encoded})}'::jsonb,now())::public.market_data_cache AS m) s",
+                f"'{json.dumps({'frame': encoded})}'::jsonb,now())"
+                "::public.market_data_cache AS m) s",
             )
         )
         daily, history = map(json.loads, rows)
