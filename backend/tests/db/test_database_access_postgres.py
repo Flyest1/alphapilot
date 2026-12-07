@@ -518,3 +518,53 @@ def test_portfolio_overview_history_is_server_only_and_bounds_chart_rows(databas
     )
     assert [r["total_market_value"] for r in rows] == list(range(95, 5, -1))
     assert set(rows[0]) == {"snapshot_date", "created_at", "report_type", "total_market_value"}
+
+
+def test_cold_overview_reads_held_daily_closes_for_requested_date(database):
+    for name in [
+        "031_portfolio_overview_inputs",
+        "032_portfolio_daily_closes",
+        "033_portfolio_overview_history",
+        "034_portfolio_overview_daily_prices",
+    ]:
+        query(database, "SET ROLE postgres;\n" + (MIGRATIONS / (name + ".sql")).read_text())
+    for role in ("anon", "authenticated"):
+        query(
+            database,
+            f"SET ROLE {role}; SELECT * FROM public.portfolio_overview_daily_prices(current_date)",
+            success=False,
+        )
+    result = json.loads(
+        query(
+            database,
+            """
+        BEGIN;
+        SET LOCAL ROLE service_role;
+        DELETE FROM public.portfolio_snapshots;
+        INSERT INTO public.assets(market,ticker,name,quantity,avg_price) VALUES
+          ('ETF','069500.KS','held',1,1), ('US','BRK.B','held',2,1), ('US','OLD','closed',0,1);
+        INSERT INTO public.market_data_cache(cache_key,payload)
+          SELECT k, jsonb_build_object(
+            'frame', '{"columns":["close"],"index":[
+                "2026-12-01T00:00","2026-12-02T00:00","2026-12-03T00:00"],"data":[[1],[2],[3]]}',
+            'current_price',3,'price_lineage','private')
+          FROM unnest(ARRAY['ETF:069500:180:2:2026-12-07','US:BRK-B:180:2:2026-12-07',
+                            'US:OLD:180:2:2026-12-07','US:BRK-B:180:2:2026-12-06']) k;
+        CREATE TEMP TABLE no_history AS
+          SELECT price_rows FROM public.portfolio_overview_daily_prices('2026-12-07');
+        INSERT INTO public.portfolio_snapshots(report_type,total_market_value)
+          VALUES ('global',1),('domestic',2);
+        SELECT jsonb_build_array((SELECT price_rows FROM no_history), price_rows)
+          FROM public.portfolio_overview_daily_prices('2026-12-07');
+        ROLLBACK;
+    """,
+        )
+    )
+    assert result[0] is None
+    assert {r["cache_key"] for r in result[1]} == {
+        "ETF:069500:180:2:2026-12-07",
+        "US:BRK-B:180:2:2026-12-07",
+    }
+    for row in result[1]:
+        assert "price_lineage" not in row and row["current_price"] == 3
+        assert json.loads(row["frame"])["data"] == [[2], [3]]

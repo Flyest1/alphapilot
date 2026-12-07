@@ -315,3 +315,31 @@ def test_cold_price_reads_finish_before_fx_save_and_last_batch_decoding(monkeypa
         after_price_read=lambda: events.append(("save", 0)),
     )
     assert events == [("read", 1), ("decode", 0), ("read", 1), ("save", 0), ("decode", 0)]
+
+
+def test_cold_overview_closes_skip_only_matching_daily_cache_reads(monkeypatch):
+    repo, yf = InMemoryRepository(), FakeYf()
+    seed = build_service(repo, yf)
+    assets = [{"market": "US", "ticker": ticker} for ticker in ("AAPL", "MSFT")]
+    for asset in assets:
+        seed.fetch_price_history(asset["market"], asset["ticker"])
+    service = build_service(repo, yf)
+    keys = [
+        service._persistent_cache_key(service._price_cache_key("US", a["ticker"], 180, 2))
+        for a in assets
+    ]
+    read = repo.get_portfolio_price_rows
+    rows = read(keys, daily_only=True)
+    loads = []
+
+    def track(keys, *, daily_only):
+        loads.append((keys, daily_only))
+        return read(keys, daily_only=daily_only)
+
+    monkeypatch.setattr(repo, "get_portfolio_price_rows", track)
+    assert service.cold_portfolio_cache_date
+    service.preload_portfolio_prices(assets, daily_only=True, prefetched_daily_rows=[rows[0]])
+    assert loads == [([key for key in keys if key != rows[0]["cache_key"]], True)]
+    assert service.cold_portfolio_cache_date is None
+    service.preload_portfolio_prices(assets, daily_only=False, prefetched_daily_rows=rows)
+    assert loads[-1] == (keys, False)

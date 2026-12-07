@@ -116,12 +116,19 @@ class MarketDataService:
             self.now_provider().date().isoformat(),
         )
 
+    @property
+    def cold_portfolio_cache_date(self) -> str | None:
+        if self._daily_prices or self._portfolio_prices or self._price_cache:
+            return None
+        return self.now_provider().date().isoformat()
+
     def preload_portfolio_prices(
         self,
         assets: list[dict[str, Any]],
         *,
         daily_only: bool = False,
         after_price_read: Callable[[], None] | None = None,
+        prefetched_daily_rows: list[dict[str, Any]] | None = None,
     ) -> None:
         """Restore valuation inputs without downloading raw source bars for every holding."""
         if self.repository is None:
@@ -143,7 +150,28 @@ class MarketDataService:
                 and key not in target
             ):
                 pending[self._persistent_cache_key(key)] = key
-        cache_keys = list(pending)
+
+        def restore(rows: list[dict[str, Any]]) -> None:
+            daily_frames = self._daily_close_frames(rows) if daily_only else {}
+            for row in rows:
+                key = pending.get(row["cache_key"])
+                if key is not None and key not in self._price_cache:
+                    result = self._deserialize_price_history(
+                        row, portfolio_only=True, frame=daily_frames.get(row["cache_key"])
+                    )
+                    if result is not None:
+                        target.setdefault(key, result)
+
+        prefetched = {
+            row["cache_key"]: row
+            for row in (prefetched_daily_rows or [])
+            if daily_only and row["cache_key"] in pending
+        }
+        cache_keys = [key for key in pending if key not in prefetched]
+        if prefetched:
+            if not cache_keys and after_price_read is not None:
+                after_price_read()
+            restore(list(prefetched.values()))
         for start in range(0, len(cache_keys), PORTFOLIO_PRICE_BATCH_SIZE):
             try:
                 rows = self.repository.get_portfolio_price_rows(
@@ -156,15 +184,7 @@ class MarketDataService:
                 cache_keys
             ):
                 after_price_read()
-            daily_frames = self._daily_close_frames(rows) if daily_only else {}
-            for row in rows:
-                key = pending.get(row["cache_key"])
-                if key is not None and key not in self._price_cache:
-                    result = self._deserialize_price_history(
-                        row, portfolio_only=True, frame=daily_frames.get(row["cache_key"])
-                    )
-                    if result is not None:
-                        target.setdefault(key, result)
+            restore(rows)
 
     def fetch_portfolio_price(
         self, market: str, ticker: str, *, daily_only: bool = False

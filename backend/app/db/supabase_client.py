@@ -24,6 +24,11 @@ _PORTFOLIO_PRICE_METADATA = (
 )
 
 
+PortfolioOverview = tuple[
+    dict[str, Any] | None, list[dict[str, Any]], str | None, list[dict[str, Any]] | None
+]
+
+
 class Repository(Protocol):
     def list_assets(self) -> list[dict[str, Any]]: ...
 
@@ -81,11 +86,13 @@ class Repository(Protocol):
 
     def get_report(self, report_id: str) -> dict[str, Any] | None: ...
 
+    def get_cold_portfolio_overview(
+        self, cache_date: str
+    ) -> tuple[PortfolioOverview, list[dict[str, Any]] | None]: ...
+
     def get_portfolio_overview_history(
         self,
-    ) -> tuple[
-        dict[str, Any] | None, list[dict[str, Any]], str | None, list[dict[str, Any]] | None
-    ]: ...
+    ) -> PortfolioOverview: ...
 
     def get_portfolio_overview_inputs(
         self,
@@ -657,11 +664,14 @@ class InMemoryRepository:
         row = self.reports.get(report_id)
         return deepcopy(row) if row else None
 
+    def get_cold_portfolio_overview(
+        self, cache_date: str
+    ) -> tuple[PortfolioOverview, list[dict[str, Any]] | None]:
+        return self.get_portfolio_overview_history(), None
+
     def get_portfolio_overview_history(
         self,
-    ) -> tuple[
-        dict[str, Any] | None, list[dict[str, Any]], str | None, list[dict[str, Any]] | None
-    ]:
+    ) -> PortfolioOverview:
         return (*self.get_portfolio_overview_inputs(), None)
 
     def get_portfolio_overview_inputs(
@@ -1457,11 +1467,23 @@ class SupabaseRepository:
         rows = self._run(builder, {"operation": "get_report", "report_id": report_id})
         return rows[0] if rows else None
 
+    def get_cold_portfolio_overview(
+        self, cache_date: str
+    ) -> tuple[PortfolioOverview, list[dict[str, Any]] | None]:
+        query = self.client.rpc(
+            "portfolio_overview_daily_prices", {"cache_date": cache_date}, get=True
+        )
+        try:
+            (row,) = self._run(query, {"operation": "get_cold_portfolio_overview"})
+        except Exception:
+            # A projection failure must not discard usable settings, assets and chart history.
+            return self.get_portfolio_overview_history(), None
+        overview = row["settings_row"], row["asset_rows"], row["latest_summary"], row["snapshots"]
+        return overview, row["price_rows"]
+
     def get_portfolio_overview_history(
         self,
-    ) -> tuple[
-        dict[str, Any] | None, list[dict[str, Any]], str | None, list[dict[str, Any]] | None
-    ]:
+    ) -> PortfolioOverview:
         query = self.client.rpc("portfolio_overview_history", {}, get=True)
         try:
             (row,) = self._run(query, {"operation": "get_portfolio_overview_history"})

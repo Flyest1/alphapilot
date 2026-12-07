@@ -61,9 +61,12 @@ class PortfolioService:
         # The FX worker can then persist while the request thread decodes and values prices.
         with ThreadPoolExecutor(max_workers=1) as executor:
             fx_quote = executor.submit(timed_fx) if fetch_fx is not None else None
-            settings_row, asset_rows, latest_summary, snapshots = (
-                self.repository.get_portfolio_overview_history()
-            )
+            cache_date = getattr(self.market_data_service, "cold_portfolio_cache_date", None)
+            if cache_date is None:
+                overview, daily_rows = self.repository.get_portfolio_overview_history(), None
+            else:
+                overview, daily_rows = self.repository.get_cold_portfolio_overview(cache_date)
+            settings_row, asset_rows, latest_summary, snapshots = overview
             app_settings = resolve_application_settings(
                 settings_row, get_env_application_defaults()
             )
@@ -107,7 +110,8 @@ class PortfolioService:
             price_started = checkpoint
             preload = getattr(self.market_data_service, "preload_portfolio_prices", None)
             if preload is not None:
-                preload(assets, daily_only=daily_only, after_price_read=start_save)
+                options = {"prefetched_daily_rows": daily_rows} if daily_rows is not None else {}
+                preload(assets, daily_only=daily_only, after_price_read=start_save, **options)
             start_save()
             mark("price_preload_ms")
             price_finished = checkpoint
