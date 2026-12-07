@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -117,7 +117,11 @@ class MarketDataService:
         )
 
     def preload_portfolio_prices(
-        self, assets: list[dict[str, Any]], *, daily_only: bool = False
+        self,
+        assets: list[dict[str, Any]],
+        *,
+        daily_only: bool = False,
+        after_price_read: Callable[[], None] | None = None,
     ) -> None:
         """Restore valuation inputs without downloading raw source bars for every holding."""
         if self.repository is None:
@@ -148,6 +152,10 @@ class MarketDataService:
             except Exception as exc:
                 log_external_failure("market_data_cache", exc, {"operation": "batch_read"})
                 return
+            if after_price_read is not None and start + PORTFOLIO_PRICE_BATCH_SIZE >= len(
+                cache_keys
+            ):
+                after_price_read()
             daily_frames = self._daily_close_frames(rows) if daily_only else {}
             for row in rows:
                 key = pending.get(row["cache_key"])

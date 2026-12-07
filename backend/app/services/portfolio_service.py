@@ -11,6 +11,7 @@ from app.config import (
 )
 from app.db.supabase_client import Repository
 from app.models.portfolio import PortfolioSummaryResponse
+from app.models.settings import Settings
 from app.services.market_data_service import PORTFOLIO_HISTORY_BARS
 from app.utils.assets import held_assets
 from app.utils.logging import log_external_failure, log_structured_event
@@ -46,12 +47,18 @@ class PortfolioService:
             nonlocal fx_interval
             started = perf_counter()
             try:
-                return fetch_fx(None)
+                quote = fetch_fx(None)
+                if quote is not None and isfinite(float(quote)) and float(quote) > 0:
+                    return round(float(quote), 4)
+                return None
+            except Exception as exc:
+                log_external_failure("market_data", exc, {"operation": "portfolio_usd_krw_rate"})
+                return None
             finally:
                 fx_interval = (started, perf_counter())
 
-        # The same worker resolves the quote once settings are known. Supabase serializes
-        # its database calls; price decoding can overlap the settings write.
+        # Give the cold price read priority on the shared Supabase connection.
+        # The FX worker can then persist while the request thread decodes and values prices.
         with ThreadPoolExecutor(max_workers=1) as executor:
             fx_quote = executor.submit(timed_fx) if fetch_fx is not None else None
             settings_row, asset_rows, latest_summary, snapshots = (
@@ -61,14 +68,37 @@ class PortfolioService:
                 settings_row, get_env_application_defaults()
             )
 
-            def resolve_fx() -> tuple[float, float, float]:
-                started = perf_counter()
-                rate = self._resolve_usd_krw_rate(
-                    app_settings, (settings_row or {}).get("id"), fx_quote
-                )
-                return rate, started, perf_counter()
+            fallback = round(float(app_settings.usd_krw_rate), 4)
+            rate_job: Future[float] | None = None
+            save_interval: tuple[float, float] | None = None
 
-            rate_job = executor.submit(resolve_fx) if fx_quote is not None else None
+            def save_rate(quote: Future[float | None]) -> float:
+                nonlocal save_interval
+                latest = quote.result()
+                if latest is None or abs(latest - fallback) < 0.0001:
+                    return fallback if latest is None else latest
+                started = perf_counter()
+                try:
+                    persist_usd_krw_rate(
+                        self.repository,
+                        app_settings,
+                        latest,
+                        settings_id=(settings_row or {}).get("id"),
+                    )
+                    return latest
+                except Exception as exc:
+                    log_external_failure(
+                        "market_data", exc, {"operation": "portfolio_usd_krw_rate"}
+                    )
+                    return fallback
+                finally:
+                    save_interval = (started, perf_counter())
+
+            def start_save() -> None:
+                nonlocal rate_job
+                if fx_quote is not None and rate_job is None:
+                    rate_job = executor.submit(save_rate, fx_quote)
+
             assets = held_assets(asset_rows)
             mark("overview_inputs_ms")
             value_history = self._snapshot_value_history(snapshots)
@@ -77,22 +107,86 @@ class PortfolioService:
             price_started = checkpoint
             preload = getattr(self.market_data_service, "preload_portfolio_prices", None)
             if preload is not None:
-                preload(assets, daily_only=daily_only)
+                preload(assets, daily_only=daily_only, after_price_read=start_save)
+            start_save()
             mark("price_preload_ms")
             price_finished = checkpoint
             quotes = []
             for asset in assets:
                 result = self._price_result(asset, daily_only=daily_only)
                 quotes.append((asset, result, self._current_price(asset, result)))
-            valued_count = sum(price is not None for _, _, price in quotes)
-            complete = valued_count == len(quotes)
             mark("held_quotes_ms")
             join_started = perf_counter()
-            if rate_job is None:
-                usd_krw_rate = round(float(app_settings.usd_krw_rate), 4)
-            else:
-                usd_krw_rate, apply_started, apply_finished = rate_job.result()
-        mark("fx_resolution_ms")
+            proposed = fx_quote.result() if fx_quote is not None else None
+            rate = fallback if proposed is None else proposed
+            if rate_job is not None and rate_job.done():
+                rate = rate_job.result()
+            valuation_started = perf_counter()
+            summary = self._value_summary(quotes, value_history, latest_summary, app_settings, rate)
+            valuation_finished = perf_counter()
+            confirmed = rate_job.result() if rate_job is not None else fallback
+            join_finished = perf_counter()
+            if confirmed != rate:
+                # The write failed while computing. Reuse the same quotes and snapshots.
+                summary = self._value_summary(
+                    quotes, value_history, latest_summary, app_settings, confirmed
+                )
+            valuation_ms = (
+                (valuation_finished - valuation_started) + (perf_counter() - join_finished)
+            ) * 1000
+        stages["fx_resolution_ms"] = round(
+            ((valuation_started - join_started) + (join_finished - valuation_finished)) * 1000, 1
+        )
+        stages["valuation_ms"] = round(valuation_ms, 1)
+        log_structured_event("portfolio", "summary_stages", stages)
+        if fx_interval is not None:
+            fx_started, fx_finished = fx_interval
+            apply_started, apply_finished = save_interval or (fx_finished, fx_finished)
+            log_structured_event(
+                "portfolio",
+                "fx_resolution",
+                {
+                    "wait_ms": round(max(0.0, fx_finished - join_started) * 1000, 1),
+                    "apply_ms": round((apply_finished - apply_started) * 1000, 1),
+                    "valuation_overlap_ms": round(
+                        max(
+                            0.0,
+                            min(apply_finished, valuation_finished)
+                            - max(apply_started, valuation_started),
+                        )
+                        * 1000,
+                        1,
+                    ),
+                    "apply_wait_ms": round(
+                        max(0.0, apply_finished - max(valuation_finished, apply_started)) * 1000, 1
+                    ),
+                },
+            )
+            overlap = max(0.0, min(price_finished, fx_finished) - max(price_started, fx_started))
+            log_structured_event(
+                "portfolio",
+                "price_fx_overlap",
+                {
+                    "fx_ms": round((fx_finished - fx_started) * 1000, 1),
+                    "price_ms": stages["price_preload_ms"],
+                    "overlap_ms": round(overlap * 1000, 1),
+                    "price_after_fx_ms": round(
+                        max(0.0, price_finished - max(fx_finished, price_started)) * 1000, 1
+                    ),
+                },
+            )
+        return summary
+
+    def _value_summary(
+        self,
+        quotes: list[tuple[dict[str, Any], Any | None, float | None]],
+        value_history: list[dict[str, Any]],
+        latest_summary: str | None,
+        app_settings: Settings,
+        usd_krw_rate: float,
+    ) -> PortfolioSummaryResponse:
+        valued_count = sum(price is not None for _, _, price in quotes)
+        complete = valued_count == len(quotes)
         rows = []
         history_inputs = []
         totals = {
@@ -267,34 +361,6 @@ class PortfolioService:
             total_net_profit_loss=round(net_totals["net_profit_loss"], 2) if complete else None,
             total_net_return_rate=round(net_totals["net_return_rate"], 2) if complete else None,
         )
-        mark("valuation_ms")
-        log_structured_event("portfolio", "summary_stages", stages)
-        if fx_interval is not None:
-            fx_started, fx_finished = fx_interval
-            log_structured_event(
-                "portfolio",
-                "fx_resolution",
-                {
-                    "wait_ms": round(max(0.0, fx_finished - join_started) * 1000, 1),
-                    "apply_ms": round((apply_finished - apply_started) * 1000, 1),
-                    "apply_wait_ms": round(
-                        max(0.0, apply_finished - max(join_started, apply_started)) * 1000, 1
-                    ),
-                },
-            )
-            overlap = max(0.0, min(price_finished, fx_finished) - max(price_started, fx_started))
-            log_structured_event(
-                "portfolio",
-                "price_fx_overlap",
-                {
-                    "fx_ms": round((fx_finished - fx_started) * 1000, 1),
-                    "price_ms": stages["price_preload_ms"],
-                    "overlap_ms": round(overlap * 1000, 1),
-                    "price_after_fx_ms": round(
-                        max(0.0, price_finished - max(fx_finished, price_started)) * 1000, 1
-                    ),
-                },
-            )
         return summary
 
     def _apply_cost_adjusted_returns(
@@ -488,31 +554,6 @@ class PortfolioService:
             }
         )
         return {"snapshot": snapshot, "summary": summary.model_dump(mode="json")}
-
-    def _resolve_usd_krw_rate(
-        self, app_settings: Any, settings_id: str | None, fx_quote: Future[float | None] | None
-    ) -> float:
-        fallback_rate = round(float(app_settings.usd_krw_rate), 4)
-        if fx_quote is None:
-            return fallback_rate
-        try:
-            latest_rate = fx_quote.result()
-            if latest_rate is None or float(latest_rate) <= 0:
-                return fallback_rate
-            resolved_rate = round(float(latest_rate), 4)
-            if abs(resolved_rate - fallback_rate) < 0.0001:
-                return resolved_rate
-            persist_usd_krw_rate(
-                self.repository, app_settings, resolved_rate, settings_id=settings_id
-            )
-            return resolved_rate
-        except Exception as exc:
-            log_external_failure(
-                "market_data",
-                exc,
-                {"operation": "portfolio_usd_krw_rate"},
-            )
-            return fallback_rate
 
     def _price_result(self, asset: dict[str, Any], *, daily_only: bool = False) -> Any | None:
         if asset.get("market") == "CASH" or self.market_data_service is None:

@@ -181,7 +181,7 @@ def test_portfolio_summary_reads_settings_prices_and_snapshots_while_waiting_for
             assert prices_ready.wait(timeout=3)
             return 1388.123456
 
-        def preload_portfolio_prices(self, assets, *, daily_only):
+        def preload_portfolio_prices(self, assets, *, daily_only, after_price_read):
             assert fx_started.wait(timeout=3)
             assert snapshots_ready.is_set()
             prices_ready.set()
@@ -413,8 +413,9 @@ def test_summary_can_finish_fx_persistence_during_price_preload():
             assert price_work_started.wait(2)
             return 1311
 
-        def preload_portfolio_prices(self, assets, *, daily_only):
+        def preload_portfolio_prices(self, assets, *, daily_only, after_price_read):
             price_work_started.set()
+            after_price_read()
             assert saved.wait(2)
 
     repo = Repo()
@@ -422,3 +423,37 @@ def test_summary_can_finish_fx_persistence_during_price_preload():
     summary = PortfolioService(repo, Market()).get_summary()
     assert saved.is_set()
     assert summary.usd_krw_rate == repo.get_settings()["usd_krw_rate"] == 1311
+
+
+def test_failed_fx_write_overlaps_valuation_and_revalues_with_stored_rate(monkeypatch):
+    valuation_started, saving = Event(), Event()
+    saw_valuation = []
+
+    class Repo(InMemoryRepository):
+        def update_settings(self, settings_id, data):
+            saving.set()
+            saw_valuation.append(valuation_started.wait(1))
+            raise RuntimeError("write failed")
+
+    class Market(FakeMarketData):
+        def fetch_usd_krw_rate(self, fallback=None):
+            return 1300
+
+    repo = Repo()
+    repo.upsert_settings({"usd_krw_rate": 1400})
+    repo.create_asset(dict(market="US", ticker="AAPL", name="Apple", quantity=1, avg_price=75))
+    original = PortfolioService._apply_cost_adjusted_returns
+    attempted = []
+
+    def observe(service, rows, settings):
+        assert saving.wait(1)
+        attempted.append(rows[0]["fx_rate"])
+        valuation_started.set()
+        return original(service, rows, settings)
+
+    monkeypatch.setattr(PortfolioService, "_apply_cost_adjusted_returns", observe)
+    summary = PortfolioService(repo, Market()).get_summary()
+    assert saw_valuation == [True]
+    assert attempted == [1300, 1400]
+    assert summary.usd_krw_rate == repo.get_settings()["usd_krw_rate"] == 1400
+    assert summary.total_market_value == 80 * 1400

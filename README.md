@@ -430,7 +430,8 @@ Supabase service role key는 RLS를 우회합니다. 반드시 백엔드 서버 
 운영 프로세스가 시작되면 백그라운드에서 yfinance의 `KRW=X` 일간 이력을 한 번 읽어 환율 조회 세션을 준비합니다.
 준비용 응답은 폐기하고, 대시보드는 각 요청에서 조회한 환율 또는 기존 저장 환율로 평가합니다.
 운영 로그의 `price_fx_overlap`은 시세 읽기와 환율 조회가 겹친 시간(`overlap_ms`)을,
-`fx_resolution`은 시세 처리 후 남은 환율 대기(`wait_ms`)와 환율 적용 대기(`apply_wait_ms`)를 기록합니다.
+`fx_resolution`은 시세 처리 후 남은 환율 대기(`wait_ms`)와 환율 저장 시간(`apply_ms`), 평가 계산과 겹친 시간(`valuation_overlap_ms`), 계산 후 남은 저장 대기(`apply_wait_ms`)를 기록합니다.
+저장에 실패하면 같은 시세와 스냅샷을 사용해 기존 설정 환율로 다시 계산합니다.
 
 백엔드는 Oracle Cloud Always Free VM으로 이전할 수 있습니다. Supabase는 그대로 사용하며,
 Oracle은 FastAPI 서버만 대체합니다.

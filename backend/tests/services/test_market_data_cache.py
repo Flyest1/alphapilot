@@ -291,3 +291,27 @@ def test_fx_startup_probe_never_supplies_the_valuation_rate(probe_fails):
         {"period": "1d", "auto_adjust": False, "timeout": 3},
         {"period": "5d", "auto_adjust": False},
     ]
+
+
+def test_cold_price_reads_finish_before_fx_save_and_last_batch_decoding(monkeypatch):
+    repo = InMemoryRepository()
+    market = build_service(repo, FakeYf())
+    events = []
+
+    def read(keys, *, daily_only):
+        events.append(("read", len(keys)))
+        return []
+
+    def decode(rows):
+        events.append(("decode", len(rows)))
+        return {}
+
+    monkeypatch.setattr(repo, "get_portfolio_price_rows", read)
+    monkeypatch.setattr(market, "_daily_close_frames", decode)
+    monkeypatch.setattr("app.services.market_data_service.PORTFOLIO_PRICE_BATCH_SIZE", 1)
+    market.preload_portfolio_prices(
+        [{"market": "US", "ticker": symbol} for symbol in ("AAPL", "MSFT")],
+        daily_only=True,
+        after_price_read=lambda: events.append(("save", 0)),
+    )
+    assert events == [("read", 1), ("decode", 0), ("read", 1), ("save", 0), ("decode", 0)]
