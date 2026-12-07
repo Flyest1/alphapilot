@@ -237,6 +237,7 @@ export const api = {
     recentHits: () => apiRequest(recentHitsPath),
   },
   recommendationStats: {
+    buyScorecard: () => apiRequest("/api/recommendation-stats/buy-scorecard"),
     get: () => apiRequest("/api/recommendation-stats"),
   },
   signalModels: {

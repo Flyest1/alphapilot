@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { api, isApiCacheFresh, readApiCache } from "../api/client.js";
+import BuyScorecard from "../components/BuyScorecard.jsx";
 import SignalModelEvaluationPanel from "../components/SignalModelEvaluationPanel.jsx";
 import Skeleton from "../components/Skeleton.jsx";
 import SummaryCard from "../components/SummaryCard.jsx";
@@ -156,6 +157,8 @@ export default function Performance() {
           과거 성과는 미래 수익을 보장하지 않습니다.
         </p>
       </section>
+
+      <BuyScorecard />
 
       <SignalModelEvaluationPanel
         error={evaluationError}

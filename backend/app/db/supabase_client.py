@@ -174,6 +174,8 @@ class Repository(Protocol):
         self, status: str | None = None, limit: int | None = None
     ) -> list[dict[str, Any]]: ...
 
+    def buy_scorecard_evidence(self) -> dict[str, Any]: ...
+
     def list_open_recommendation_cycles(self, limit: int | None = None) -> list[dict[str, Any]]: ...
 
     def get_market_data_cache(self, cache_key: str) -> dict[str, Any] | None: ...
@@ -940,6 +942,93 @@ class InMemoryRepository:
             rows = [row for row in rows if row.get("status") == status]
         rows = sorted(rows, key=lambda row: row.get("created_at") or "", reverse=True)
         return rows[:limit] if limit is not None else rows
+
+    def buy_scorecard_evidence(self) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        since = now - timedelta(days=90)
+        rows, symbols = [], {"SPY", "069500"}
+        for cycle in self.recommendation_cycles.values():
+            started = parse_iso_datetime(cycle.get("started_at"))
+            if cycle.get("action") != "BUY" or not started or not since <= started <= now:
+                continue
+            original = (cycle.get("metadata") or {}).get("original_decision") or {}
+            lineage = original.get("price_lineage") or {}
+            symbol = lineage.get("provider_symbol")
+            if symbol:
+                symbols.add(symbol)
+            report_id = original.get("report_id")
+            report = self.reports.get(report_id, {})
+            strategy = self.strategies.get(original.get("strategy_id"), {})
+            if (
+                strategy.get("report_id") != report_id
+                or strategy.get("action") != "BUY"
+                or strategy.get("ticker") != cycle["ticker"]
+                or original.get("ticker") != cycle["ticker"]
+                or original.get("action") != "BUY"
+            ):
+                strategy = {}
+            notification = self.get_notification_by_event_key(f"report_completed:{report_id}") or {}
+            source = next(
+                (
+                    c["payload"].get("price_lineage") or {}
+                    for key, c in self.market_data_cache.items()
+                    if len(key.split(":")) == 5
+                    and key.split(":")[1] == symbol
+                    and lineage.get("source_sha256")
+                    and c["payload"].get("price_lineage", {}).get("source_sha256")
+                    == lineage["source_sha256"]
+                ),
+                {},
+            )
+            raw = source.get("raw_daily_bars") or {}
+            anchor_day = anchor_close = None
+            if len(raw.get("index", [])) >= 2 and len(raw.get("data", [])) >= 2:
+                columns = raw["columns"]
+                field = "Close" if "Close" in columns else "종가"
+                if field in columns:
+                    anchor_day, anchor_close = (
+                        raw["index"][-2],
+                        raw["data"][-2][columns.index(field)],
+                    )
+            rows.append(
+                {
+                    "id": cycle["id"],
+                    "ticker": cycle["ticker"],
+                    "report_type": cycle["report_type"],
+                    "decision_at": original.get("decision_at"),
+                    "report_id": report_id,
+                    "saved_at": report.get("created_at"),
+                    "notified_at": notification.get("created_at"),
+                    "provider": lineage.get("provider"),
+                    "symbol": symbol,
+                    "low": strategy.get("buy_range_low"),
+                    "high": strategy.get("buy_range_high"),
+                    "anchor_day": anchor_day,
+                    "anchor_close": anchor_close,
+                }
+            )
+        frames = {}
+        for key, cache in sorted(
+            self.market_data_cache.items(),
+            key=lambda item: (item[0].split(":")[-1], item[1].get("created_at", ""), item[0]),
+        ):
+            parts = key.split(":")
+            if len(parts) != 5 or parts[1] not in symbols or parts[2] not in {"160", "180"}:
+                continue
+            payload = cache["payload"]
+            lineage = payload.get("price_lineage") or {}
+            frames[parts[1]] = {
+                "provider": payload.get("provider"),
+                "observed_at": lineage.get("observed_at"),
+                "latest_session": lineage.get("latest_session"),
+                "bars": lineage.get("raw_daily_bars"),
+            }
+        return {
+            "as_of": now.isoformat(),
+            "since": since.isoformat(),
+            "decisions": rows,
+            "frames": frames,
+        }
 
     def list_open_recommendation_cycles(self, limit: int | None = None) -> list[dict[str, Any]]:
         rows = [
@@ -1770,6 +1859,11 @@ class SupabaseRepository:
         if limit is not None:
             builder = builder.limit(limit)
         return self._run(builder, {"operation": "list_recommendation_cycles", "status": status})
+
+    def buy_scorecard_evidence(self) -> dict[str, Any]:
+        query = self.client.rpc("buy_scorecard_evidence", {}, get=True)
+        (row,) = self._run(query, {"operation": "buy_scorecard_evidence"})
+        return row
 
     def list_open_recommendation_cycles(self, limit: int | None = None) -> list[dict[str, Any]]:
         builder = (

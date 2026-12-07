@@ -568,3 +568,35 @@ def test_cold_overview_reads_held_daily_closes_for_requested_date(database):
     for row in result[1]:
         assert "price_lineage" not in row and row["current_price"] == 3
         assert json.loads(row["frame"])["data"] == [[2], [3]]
+
+
+def test_buy_scorecard_reads_original_report_not_latest_cycle_pointer(database):
+    migration = (MIGRATIONS / "035_buy_scorecard_evidence.sql").read_text()
+    query(database, "SET ROLE postgres;\n" + migration)
+    for role in ("anon", "authenticated"):
+        query(
+            database,
+            f"SET ROLE {role}; SELECT * FROM public.buy_scorecard_evidence()",
+            success=False,
+        )
+    fixture = """
+        SET ROLE service_role;
+        INSERT INTO reports(id,report_type,title,content) VALUES
+          ('00000000-0000-4000-8000-000000000035','global','original','{}'),
+          ('00000000-0000-4000-8000-000000000036','global','later','{}');
+        INSERT INTO strategies(id,report_id,ticker,action,buy_range_low,buy_range_high) VALUES
+          ('00000000-0000-4000-8000-000000000037','00000000-0000-4000-8000-000000000035',
+           'TEST','BUY',95,105);
+        INSERT INTO notifications(event_key,event_type,title,message,report_id)
+          VALUES ('report_completed:00000000-0000-4000-8000-000000000035','report_completed',
+                  'test','test','00000000-0000-4000-8000-000000000035');
+        INSERT INTO recommendation_cycles(report_type,ticker,action,status,report_id,metadata)
+          VALUES ('global','TEST','BUY','active','00000000-0000-4000-8000-000000000036',
+            '{"original_decision":{"strategy_id":"00000000-0000-4000-8000-000000000037",
+              "report_id":"00000000-0000-4000-8000-000000000035","ticker":"TEST","action":"BUY"}}');
+        SELECT elem FROM public.buy_scorecard_evidence(), jsonb_array_elements(decisions) elem
+          WHERE elem->>'ticker'='TEST';
+    """
+    row = json.loads(query(database, "BEGIN;" + fixture + "ROLLBACK;"))
+    assert row["report_id"].endswith("035") and row["notified_at"]
+    assert (row["low"], row["high"]) == (95, 105)

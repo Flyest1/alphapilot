@@ -1415,3 +1415,11 @@ which remains false until statements and balance evidence reconcile. The reader 
 token/read lock with holdings sync because issuing a new token invalidates the previous token. This is
 not cross-process coordination. No live account request or order mutation is authorized by this scope.
 See `docs/toss_ledger_capabilities_2026_09_11.md`.
+
+### Published BUY recommendation scorecard (2026-12-07)
+
+Authenticated `GET /api/recommendation-stats/buy-scorecard` reads migration 035's service-role-only
+evidence snapshot. The Performance page requests this 90-day historical study on demand. Retain
+original-decision linkage, in-app publication timing, same-market ETF session alignment, original
+entry range, independent 5/20-session overlap control, cost assumptions and exclusions.
+This research workflow has no broker, persistence, scheduling or strategy promotion side effects.

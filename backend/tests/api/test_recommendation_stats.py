@@ -47,3 +47,17 @@ def test_recommendation_stats_requires_token():
     response = test_client.get("/api/recommendation-stats")
 
     assert response.status_code == 401
+
+
+def test_buy_scorecard_auth_and_empty_groups():
+    client = TestClient(create_app(repository=InMemoryRepository()))
+    path = "/api/recommendation-stats/buy-scorecard"
+    assert client.get(path).status_code == 401
+    result = client.get(path, headers=AUTH).json()
+    assert result["research_only"]
+    assert [(g["market"], g["sessions"], g["evaluated"]) for g in result["groups"]] == [
+        ("KR", 5, 0),
+        ("KR", 20, 0),
+        ("US", 5, 0),
+        ("US", 20, 0),
+    ]
