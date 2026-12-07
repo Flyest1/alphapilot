@@ -40,25 +40,46 @@ class PortfolioService:
             checkpoint = now
 
         fetch_fx = getattr(self.market_data_service, "fetch_usd_krw_rate", None)
-        # Only the provider call runs in the worker. Repository reads and FX persistence
-        # stay on the request thread, and valuation uses the resolved rate from this request.
+        fx_interval: tuple[float, float] | None = None
+
+        def timed_fx() -> float | None:
+            nonlocal fx_interval
+            started = perf_counter()
+            try:
+                return fetch_fx(None)
+            finally:
+                fx_interval = (started, perf_counter())
+
+        # The same worker resolves the quote once settings are known. Supabase serializes
+        # its database calls; price decoding can overlap the settings write.
         with ThreadPoolExecutor(max_workers=1) as executor:
-            fx_quote = executor.submit(fetch_fx, None) if fetch_fx is not None else None
+            fx_quote = executor.submit(timed_fx) if fetch_fx is not None else None
             settings_row, asset_rows, latest_summary, snapshots = (
                 self.repository.get_portfolio_overview_history()
             )
             app_settings = resolve_application_settings(
                 settings_row, get_env_application_defaults()
             )
+
+            def resolve_fx() -> tuple[float, float, float]:
+                started = perf_counter()
+                rate = self._resolve_usd_krw_rate(
+                    app_settings, (settings_row or {}).get("id"), fx_quote
+                )
+                return rate, started, perf_counter()
+
+            rate_job = executor.submit(resolve_fx) if fx_quote is not None else None
             assets = held_assets(asset_rows)
             mark("overview_inputs_ms")
             value_history = self._snapshot_value_history(snapshots)
             daily_only = len(value_history) >= 2
             mark("snapshots_ms")
+            price_started = checkpoint
             preload = getattr(self.market_data_service, "preload_portfolio_prices", None)
             if preload is not None:
                 preload(assets, daily_only=daily_only)
             mark("price_preload_ms")
+            price_finished = checkpoint
             quotes = []
             for asset in assets:
                 result = self._price_result(asset, daily_only=daily_only)
@@ -66,9 +87,11 @@ class PortfolioService:
             valued_count = sum(price is not None for _, _, price in quotes)
             complete = valued_count == len(quotes)
             mark("held_quotes_ms")
-            usd_krw_rate = self._resolve_usd_krw_rate(
-                app_settings, (settings_row or {}).get("id"), fx_quote
-            )
+            join_started = perf_counter()
+            if rate_job is None:
+                usd_krw_rate = round(float(app_settings.usd_krw_rate), 4)
+            else:
+                usd_krw_rate, apply_started, apply_finished = rate_job.result()
         mark("fx_resolution_ms")
         rows = []
         history_inputs = []
@@ -246,6 +269,32 @@ class PortfolioService:
         )
         mark("valuation_ms")
         log_structured_event("portfolio", "summary_stages", stages)
+        if fx_interval is not None:
+            fx_started, fx_finished = fx_interval
+            log_structured_event(
+                "portfolio",
+                "fx_resolution",
+                {
+                    "wait_ms": round(max(0.0, fx_finished - join_started) * 1000, 1),
+                    "apply_ms": round((apply_finished - apply_started) * 1000, 1),
+                    "apply_wait_ms": round(
+                        max(0.0, apply_finished - max(join_started, apply_started)) * 1000, 1
+                    ),
+                },
+            )
+            overlap = max(0.0, min(price_finished, fx_finished) - max(price_started, fx_started))
+            log_structured_event(
+                "portfolio",
+                "price_fx_overlap",
+                {
+                    "fx_ms": round((fx_finished - fx_started) * 1000, 1),
+                    "price_ms": stages["price_preload_ms"],
+                    "overlap_ms": round(overlap * 1000, 1),
+                    "price_after_fx_ms": round(
+                        max(0.0, price_finished - max(fx_finished, price_started)) * 1000, 1
+                    ),
+                },
+            )
         return summary
 
     def _apply_cost_adjusted_returns(
@@ -446,12 +495,8 @@ class PortfolioService:
         fallback_rate = round(float(app_settings.usd_krw_rate), 4)
         if fx_quote is None:
             return fallback_rate
-        wait_started = perf_counter()
         try:
-            try:
-                latest_rate = fx_quote.result()
-            finally:
-                quote_ready = perf_counter()
+            latest_rate = fx_quote.result()
             if latest_rate is None or float(latest_rate) <= 0:
                 return fallback_rate
             resolved_rate = round(float(latest_rate), 4)
@@ -468,15 +513,6 @@ class PortfolioService:
                 {"operation": "portfolio_usd_krw_rate"},
             )
             return fallback_rate
-        finally:
-            log_structured_event(
-                "portfolio",
-                "fx_resolution",
-                {
-                    "wait_ms": round((quote_ready - wait_started) * 1000, 1),
-                    "apply_ms": round((perf_counter() - quote_ready) * 1000, 1),
-                },
-            )
 
     def _price_result(self, asset: dict[str, Any], *, daily_only: bool = False) -> Any | None:
         if asset.get("market") == "CASH" or self.market_data_service is None:

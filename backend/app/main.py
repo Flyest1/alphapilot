@@ -105,8 +105,7 @@ def _upgrade_legacy_ai_model(
 async def _advisory_job_lifespan(app: FastAPI):
     env = get_environment_settings()
     if env.app_env == "production":
-        # Load the local provider package while startup recovery runs. Quotes are
-        # still requested on demand and use that request's live exchange rate.
+        # Prepare the FX session alongside recovery; each valuation still fetches its own rate.
         Thread(
             target=app.state.market_data_service.prepare_yfinance,
             name="prepare-yfinance",

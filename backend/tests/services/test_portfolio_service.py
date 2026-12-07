@@ -397,3 +397,28 @@ def test_krw_krx_etf_is_not_converted_with_usd_rate():
     assert service._fx_rate(legacy_us_etf, "KRW", 1400) == 1400
     assert service._fx_rate(us_etf, "USD", 1400) == 1400
     assert service._fx_rate({"market": "KR", "ticker": "005930"}, "KRW", 1400) == 1.0
+
+
+def test_summary_can_finish_fx_persistence_during_price_preload():
+    price_work_started, saved = Event(), Event()
+
+    class Repo(InMemoryRepository):
+        def update_settings(self, settings_id, data):
+            result = super().update_settings(settings_id, data)
+            saved.set()
+            return result
+
+    class Market(FakeMarketData):
+        def fetch_usd_krw_rate(self, fallback=None):
+            assert price_work_started.wait(2)
+            return 1311
+
+        def preload_portfolio_prices(self, assets, *, daily_only):
+            price_work_started.set()
+            assert saved.wait(2)
+
+    repo = Repo()
+    repo.upsert_settings({"usd_krw_rate": 1400})
+    summary = PortfolioService(repo, Market()).get_summary()
+    assert saved.is_set()
+    assert summary.usd_krw_rate == repo.get_settings()["usd_krw_rate"] == 1311

@@ -7,6 +7,7 @@ from io import StringIO
 import json
 import logging
 import threading
+from time import perf_counter
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -15,7 +16,7 @@ import pandas as pd
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from app.utils.datetime import parse_iso_datetime
-from app.utils.logging import log_external_failure
+from app.utils.logging import log_external_failure, log_structured_event
 from app.utils.tickers import is_kr_listed_etf
 from app.services.market_price_lineage import collect_price_lineage
 
@@ -758,10 +759,23 @@ class MarketDataService:
         return self.kr_provider
 
     def prepare_yfinance(self) -> None:
+        started = perf_counter()
         try:
-            self._yf_module()
+            # Exercise the provider's session negotiation and history parser once per process.
+            # Discard the result: valuations retain their on-demand five-day lookup and fallback.
+            frame = (
+                self._yf_module().Ticker("KRW=X").history(period="1d", auto_adjust=False, timeout=3)
+            )
+            log_structured_event(
+                "market_data",
+                "fx_session_preparation",
+                {
+                    "elapsed_ms": round((perf_counter() - started) * 1000, 1),
+                    "received_history": not frame.empty,
+                },
+            )
         except Exception as exc:
-            log_external_failure("yfinance", exc, {"operation": "startup_import"})
+            log_external_failure("yfinance", exc, {"operation": "prepare_fx_session"})
 
     def _yf_module(self) -> Any:
         if self.yf_module is None:

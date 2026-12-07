@@ -262,3 +262,32 @@ def test_daily_batch_matches_each_history_frame_and_isolates_invalid_rows():
             MarketDataService._portfolio_close_frame(row["frame"]),
             check_exact=True,
         )
+
+
+@pytest.mark.parametrize("probe_fails", [False, True])
+def test_fx_startup_probe_never_supplies_the_valuation_rate(probe_fails):
+    class FxProvider:
+        calls = []
+
+        def Ticker(self, symbol):
+            assert symbol == "KRW=X"
+            return self
+
+        def history(self, **options):
+            self.calls.append(options)
+            if options["period"] == "1d" and probe_fails:
+                raise TimeoutError()
+            value = 1000 if options["period"] == "1d" else 1311
+            return pd.DataFrame(
+                {k: [value] for k in ["Open", "High", "Low", "Close"]},
+                index=pd.to_datetime(["2026-12-07"]),
+            )
+
+    provider = FxProvider()
+    market = MarketDataService(yf_module=provider)
+    market.prepare_yfinance()
+    assert market.fetch_usd_krw_rate(1400) == 1311
+    assert provider.calls == [
+        {"period": "1d", "auto_adjust": False, "timeout": 3},
+        {"period": "5d", "auto_adjust": False},
+    ]

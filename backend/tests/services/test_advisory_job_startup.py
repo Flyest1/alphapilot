@@ -43,13 +43,21 @@ def test_startup_recovers_queued_advisory_job_once():
     assert calls == ["ai_beneficiaries"]
 
 
-def test_production_startup_prepares_the_local_quote_module(monkeypatch):
+def test_production_startup_does_not_wait_for_fx_session(monkeypatch):
     from threading import Event
 
     monkeypatch.setenv("APP_ENV", "production")
     app = create_app(repository=InMemoryRepository())
-    imported = Event()
-    monkeypatch.setattr(app.state.market_data_service, "_yf_module", imported.set)
-    with TestClient(app) as client:
-        assert client.get("/health").is_success
-        assert imported.wait(timeout=2)
+    started, release = Event(), Event()
+
+    def prepare():
+        started.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr(app.state.market_data_service, "prepare_yfinance", prepare)
+    try:
+        with TestClient(app) as client:
+            assert started.wait(timeout=2)
+            assert client.get("/health").is_success
+    finally:
+        release.set()
