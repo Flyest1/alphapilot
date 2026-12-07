@@ -237,3 +237,28 @@ def test_daily_cache_can_upgrade_to_full_chart_history_without_provider_calls(mo
             assert len(result.dataframe) == 5
     assert modes == [True, False]
     assert yf.calls == 1
+
+
+def test_daily_batch_matches_each_history_frame_and_isolates_invalid_rows():
+    import json
+
+    dates = ["2026-06-04T20:00:00.000Z", "2026-06-05T20:00:00.000Z"]
+    rows = [
+        {
+            "cache_key": key,
+            "frame": json.dumps({"columns": ["close"], "data": values, "index": dates}),
+        }
+        for key, values in [
+            ("integer", [[7], [12]]),
+            ("decimal", [[1375.0101234567], [0.1000000001]]),
+            ("legacy", [["1.233"], ["2.345"]]),
+        ]
+    ]
+    frames = MarketDataService._daily_close_frames([*rows, {"cache_key": "bad", "frame": "{"}])
+    assert set(frames) == {"integer", "decimal"}
+    for row in rows[:2]:
+        pd.testing.assert_frame_equal(
+            frames[row["cache_key"]],
+            MarketDataService._portfolio_close_frame(row["frame"]),
+            check_exact=True,
+        )

@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from io import StringIO
+import json
 import logging
 import threading
 from typing import Any
@@ -146,10 +147,13 @@ class MarketDataService:
             except Exception as exc:
                 log_external_failure("market_data_cache", exc, {"operation": "batch_read"})
                 return
+            daily_frames = self._daily_close_frames(rows) if daily_only else {}
             for row in rows:
                 key = pending.get(row["cache_key"])
                 if key is not None and key not in self._price_cache:
-                    result = self._deserialize_price_history(row, portfolio_only=True)
+                    result = self._deserialize_price_history(
+                        row, portfolio_only=True, frame=daily_frames.get(row["cache_key"])
+                    )
                     if result is not None:
                         target.setdefault(key, result)
 
@@ -502,17 +506,66 @@ class MarketDataService:
         return self._deserialize_price_history((row or {}).get("payload"))
 
     @staticmethod
+    def _daily_close_frames(rows: list[dict[str, Any]]) -> dict[str, pd.DataFrame]:
+        # Decode canonical two-bar projections together with the same pandas JSON
+        # number parser as the history reader. Legacy frames keep its type inference.
+        encoded = {}
+        indices = {}
+        dates = {}
+        for row in rows:
+            try:
+                raw = row["frame"]
+                split = json.loads(raw)
+                index = tuple(split["index"])
+                if (
+                    split["columns"] != ["close"]
+                    or not 1 <= len(index) == len(split["data"]) <= 2
+                    or not all(isinstance(d, str) and "T" in d for d in index)
+                    or not all(
+                        len(bar) == 1 and type(bar[0]) in (int, float) for bar in split["data"]
+                    )
+                ):
+                    continue
+                if index not in dates:
+                    dates[index] = pd.to_datetime(list(index), format="ISO8601")
+                key = row["cache_key"]
+                indices[key] = dates[index]
+                encoded[key] = raw
+            except (ValueError, KeyError, TypeError, OverflowError):
+                continue
+        if not encoded:
+            return {}
+        try:
+            batch = pd.read_json(
+                StringIO("[" + ",".join(encoded.values()) + "]"),
+                orient="records",
+                dtype=False,
+                convert_axes=False,
+                convert_dates=False,
+            )
+            return {
+                key: pd.DataFrame(data, columns=["close"], index=indices[key])
+                for key, data in zip(encoded, batch["data"], strict=True)
+            }
+        except (ValueError, TypeError, OverflowError):
+            return {}
+
+    @staticmethod
     def _deserialize_price_history(
-        payload: dict[str, Any] | None, *, portfolio_only: bool = False
+        payload: dict[str, Any] | None,
+        *,
+        portfolio_only: bool = False,
+        frame: pd.DataFrame | None = None,
     ) -> MarketDataResult | None:
         if not payload:
             return None
         try:
-            if portfolio_only:
-                frame = MarketDataService._portfolio_close_frame(payload["frame"])
-            else:
-                frame = pd.read_json(StringIO(payload["frame"]), orient="split")
-                frame.index = pd.to_datetime(frame.index)
+            if frame is None:
+                if portfolio_only:
+                    frame = MarketDataService._portfolio_close_frame(payload["frame"])
+                else:
+                    frame = pd.read_json(StringIO(payload["frame"]), orient="split")
+                    frame.index = pd.to_datetime(frame.index)
             return MarketDataResult(
                 dataframe=frame,
                 last_trading_date=parse_iso_datetime(payload.get("last_trading_date")),
