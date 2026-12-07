@@ -52,6 +52,7 @@ if [ "$ENV_CREATED" = true ]; then
   systemctl enable alphapilot-backend
 else
   systemctl enable --now alphapilot-backend
+  bash "$APP_DIR/deploy/oracle/install_report_timers.sh"
 fi
 
 if command -v nginx >/dev/null 2>&1; then
@@ -70,5 +71,5 @@ if systemctl is-active --quiet alphapilot-backend; then
   systemctl status alphapilot-backend --no-pager
 else
   echo "alphapilot-backend is enabled but not started. Edit $ENV_FILE, then run:"
-  echo "  sudo systemctl start alphapilot-backend"
+  echo "  sudo bash $APP_DIR/deploy/oracle/deploy_backend.sh $APP_DIR"
 fi

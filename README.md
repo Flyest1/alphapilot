@@ -29,7 +29,7 @@ AlphaPilot은 개인 자산을 등록하고, 국내/글로벌 시장 데이터�
 Frontend: GitHub Pages + React + Vite + Tailwind CSS + GSAP
 Backend: Oracle Cloud Always Free VM + FastAPI
 Database: Supabase PostgreSQL
-Scheduler: GitHub Actions
+Scheduler: Oracle VM systemd (리포트), GitHub Actions (주간 후보 갱신)
 AI: OpenAI API
 Market Data: pykrx, yfinance
 News/Trend Context: GDELT DOC 2.0 API
@@ -44,7 +44,7 @@ Broker Sync: Toss Invest Open API (조회 전용)
 4. `설정` 화면에서 AI 모델, 위험 성향, 추가 매수 후보 목표 기간, USD-KRW 환율을 조정합니다.
 5. `설정` 화면에서 보유 외 추가 매수 후보군을 직접 추가하거나 비활성화합니다.
 6. `상태` 화면에서 백엔드, Supabase, OpenAI 설정과 최근 리포트 상태를 확인합니다.
-7. `리포트` 화면에서 국내/글로벌 리포트를 수동 생성하거나, GitHub Actions 정기 실행 결과를 확인합니다.
+7. `리포트` 화면에서 국내/글로벌 리포트를 수동 생성하거나, Oracle VM 정기 실행 결과를 확인합니다.
 8. `AI 자문` 화면에서 10가지 수동 분석을 요청하고 작업 상태와 저장된 결과를 확인합니다.
 9. `성과 추적`은 리포트 생성 이후 1일, 5일, 20일 가격 데이터가 쌓이면 표시됩니다.
 
@@ -541,37 +541,27 @@ VITE_API_BASE_URL=https://api.example.com
 
 `VITE_API_ACCESS_TOKEN`은 더 이상 사용하지 않습니다. 기존에 등록되어 있어도 코드에서 읽지 않으며, 삭제해도 됩니다.
 
-## GitHub Actions 스케줄러
+## Oracle VM 리포트 예약
 
-GitHub repository secrets에 아래 값을 설정합니다.
+국내는 평일 한국시간 08:20, 미국은 평일 뉴욕시간 08:50에 Oracle VM의 systemd 타이머가
+로컬 백엔드의 상태를 확인하고 예약 API에 작업을 접수합니다. 완성 알림 목표는 국내 08:30,
+미국 동부 09:00입니다. 미국 생성 시작은 한국시간으로 겨울 22:50, 서머타임 21:50입니다.
+거래소 휴장일과 특별 개장일은 별도로 조정하지 않습니다.
 
-```text
-BACKEND_URL=https://api.example.com
-SCHEDULER_SECRET=백엔드 서버에 설정한 SCHEDULER_SECRET과 같은 값
+운영 배포 스크립트가 서비스와 타이머를 설치하고 부팅 시 자동 시작을 설정합니다.
+셸에서 다음 실행 시각과 접수 결과를 확인할 수 있습니다.
+
+```bash
+systemctl list-timers --all 'alphapilot-report-*'
+journalctl -u alphapilot-report@domestic.service -u alphapilot-report@global.service
 ```
 
-자동 리포트는 사용자가 사이트에 접속해 있어야 생성되는 방식이 아닙니다. GitHub Actions가 지정된 시간에 백엔드를 직접 호출합니다. 자동 생성이 되지 않으면 GitHub 저장소의 `Actions` 탭에서 `Generate Domestic Market Report`, `Generate Global Market Report` 워크플로가 비활성화되어 있지 않은지, scheduled run이 생성되는지, `BACKEND_URL`과 `SCHEDULER_SECRET` secret이 현재 백엔드 값과 일치하는지 확인하세요.
-스케줄러 API는 리포트 생성 작업을 즉시 `report_jobs`에 접수하고 202 응답을 반환합니다. 따라서 GitHub Actions의 성공은 "작업 접수 성공"을 의미하며, 실제 완료 여부는 앱의 `상태 → 예약 리포트`에서 확인합니다.
-
-국내(평일 08:30)·글로벌(평일 22:30) 각각 가장 최근 예정 시각과 해당 시각 이후 마지막 예약 작업의 접수·완료 시각을 한국시간으로 표시합니다. 다음 예약 전 새벽이나 주말에 접수된 작업도 직전 회차에 표시합니다. 기존 작업 기록에는 GitHub 실행 ID나 원래 예정일이 없어 회차는 접수 시각을 기준으로 연결합니다. 앱에서 만든 수동 리포트는 제외하고, GitHub에서 워크플로를 수동 실행한 경우에는 같은 스케줄러 API로 접수되므로 포함합니다.
-
-- 접수 기록이 없으면 6시간까지 `접수 대기`, 이후에는 `접수 누락`입니다. 조회 오류는 `확인 불가`로 표시합니다.
-- 접수 후 `접수됨`, `생성 중`, `생성 실패`를 구별합니다. 완료 시각은 완료 상태로 저장된 작업의 마지막 갱신 시각입니다.
-- 접수 지연은 예정부터 접수까지 경과한 온전한 분입니다. 1분 이상 늦게 접수되거나 예정부터 완료까지 6시간을 넘기면 `지연 완료`로 표시합니다.
-
-국내 리포트:
-
-```text
-30 23 * * 0-4
-```
-
-글로벌 리포트:
-
-```text
-30 13 * * 1-5
-```
-
-GitHub Actions 예약 실행은 best-effort입니다. GitHub 부하에 따라 몇 시간 이상 지연될 수 있습니다. 글로벌 리포트 cron은 고정 `13:30 UTC`이며, 미국 서머타임을 자동 보정하지 않습니다.
+타이머는 `/etc/alphapilot/backend.env`의 `SCHEDULER_SECRET`으로 로컬 API에 요청하고
+접수된 작업 ID를 저널에 남깁니다. 앱의 상태 화면에서 시장별 최근 예정 시각, 접수, 완료를
+확인합니다. VM이 꺼져 있던 동안 지나간 예약은 재부팅 시 자동 실행하지 않습니다.
+누락된 회차를 수동 복구할 때는 먼저 상태 화면을 확인하고 해당 시장의 GitHub 리포트
+워크플로를 한 번 실행합니다. 수동 실행에는 저장소의 `BACKEND_URL`과
+`SCHEDULER_SECRET`이 필요합니다. 주간 후보 갱신은 GitHub Actions가 담당합니다.
 
 ## 수동 리포트 생성
 
@@ -782,7 +772,7 @@ python scripts/recalculate_recommendation_cycles.py --apply
   변경하지 않고 동기화 함수만 확장합니다. 토스 API의 해당 조회 권한이 필요합니다.
 - **중복 처리**: 같은 시장/티커의 수동 자산이 있으면 동기화 결과에 중복 후보로 표시합니다.
   자동 삭제하지 않으므로 사용자가 확인 후 수동 자산을 삭제해야 합니다.
-- **리포트 연계**: GitHub Actions가 호출하는 정기 리포트는 먼저 Toss 보유주식을 동기화하고,
+- **리포트 연계**: Oracle VM 타이머가 호출하는 정기 리포트는 먼저 Toss 보유주식을 동기화하고,
   성공한 최신 보유 정보로만 리포트를 생성합니다. 동기화가 실패하면 오래된 정보로 리포트를
   만들지 않고 해당 작업을 실패 처리합니다. Toss 연동이 설정되지 않은 경우에는 동기화를
   건너뛰고 저장된 수동 자산으로 정기 리포트를 생성합니다. 단, 양수 수량의 Toss 연동 자산이
@@ -838,7 +828,7 @@ python scripts/recalculate_recommendation_cycles.py --apply
 - 일반 API와 수동 리포트 생성은 `API_ACCESS_TOKEN`을 사용합니다.
 - 두 값은 반드시 서로 다르게 설정하세요. 2026-11 이후 두 값이 같으면 스케줄러 엔드포인트는
   항상 401로 거부됩니다(브라우저에 저장된 사용자 토큰으로 정기 리포트를 호출할 수 없도록 fail-closed).
-  이 경우 GitHub Actions 정기 리포트도 실패하므로 `SCHEDULER_SECRET`을 새 값으로 바꾸고
+  이 경우 GitHub의 수동 예약 API 호출도 실패하므로 `SCHEDULER_SECRET`을 새 값으로 바꾸고
   GitHub secret도 함께 갱신하세요.
 - GitHub Pages 정적 URL 자체는 public일 수 있지만, 토큰 없이는 백엔드 데이터 API를 호출할 수 없습니다.
 - Toss Invest credential은 백엔드 환경변수에만 두며 API 응답에는 credential 값을 반환하지 않습니다.
@@ -858,8 +848,8 @@ python scripts/recalculate_recommendation_cycles.py --apply
   pykrx로 조회하고 원화로 평가합니다. 영문 티커 ETF는 기존처럼 yfinance·USD 기준입니다.
 - Oracle VM 운영, 보안 업데이트, TLS 인증서 갱신은 직접 관리해야 함
 - Render 롤백 시 Render Free cold start 가능
-- GitHub Actions 예약 실행 지연 가능
-- 글로벌 리포트 cron은 미국 서머타임 자동 보정 없음
+- 주간 후보 갱신은 GitHub Actions 예약 실행 지연 가능
+- VM 정지나 생성 지연 시 목표 시각에 리포트가 도착하지 않을 수 있음
 - 추가 매수 후보군은 직접 등록한 후보군 또는 미국 주식 30개를 포함한 기본 후보군을 사용하며,
   별도 유료 스크리닝 API를 사용하지 않음
 - 성과 추적은 같은 티커와 같은 액션의 20일 평가가 끝나기 전에는 새 추적 로그를 다시 시작하지 않습니다. 액션이 바뀌거나 기존 20일 평가가 끝나면 새 추적이 시작될 수 있습니다.

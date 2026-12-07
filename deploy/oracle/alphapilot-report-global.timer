@@ -1,0 +1,10 @@
+[Unit]
+Description=AlphaPilot weekday global report before the US market opens
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:50:00 America/New_York
+AccuracySec=1s
+Unit=alphapilot-report@global.service
+
+[Install]
+WantedBy=timers.target

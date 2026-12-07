@@ -69,7 +69,7 @@ The MVP already includes:
 - GitHub Pages React frontend
 - Oracle Cloud Always Free FastAPI backend, with Render config retained as rollback
 - Supabase PostgreSQL persistence
-- GitHub Actions scheduled report calls
+- Oracle VM systemd scheduled report calls
 - OpenAI structured report generation
 - technical-only report fallback
 - pykrx and yfinance market data
@@ -197,7 +197,7 @@ Only these external services are allowed:
 - Oracle Cloud Always Free    (backend hosting replacement for Render only; Supabase remains the database unless explicitly approved later)
 - Let's Encrypt               (TLS certificate issuance for the Oracle-hosted backend only)
 - GitHub Pages                (frontend hosting)
-- GitHub Actions              (scheduler)
+- GitHub Actions              (CI, deployment, weekly candidate refresh and manual dispatch)
 - pykrx                       (KR market data)
 - yfinance                    (US/ETF/FX market data)
 - GDELT DOC 2.0 API           (news/trend context)
@@ -837,34 +837,18 @@ Do not call a different AI provider unless explicitly approved and added to this
 
 ## Scheduler Requirements
 
-Use GitHub Actions only.
+As approved on 2026-12-07, run the two weekday report schedules on the operating Oracle VM
+using systemd calendar timers. Use the same authenticated scheduler API as before and check
+local backend health first. Keep the GitHub report workflows available for explicit manual
+dispatch only. GitHub Actions still schedules the weekly candidate-universe refresh.
 
-Domestic report:
-
-```text
-08:30 KST = 23:30 UTC previous day
-cron: "30 23 * * 0-4"
-```
-
-Global report:
-
-```text
-22:30 KST = 13:30 UTC
-cron: "30 13 * * 1-5"
-```
-
-Workflows must:
-
-- support `workflow_dispatch`
-- use `BACKEND_URL` and `SCHEDULER_SECRET` GitHub Secrets
-- call `/health` before calling the report endpoint
-
-Known limitations to keep documented:
-
-- GitHub Actions cron can drift or be skipped.
-- Render Free can cold start when using the rollback backend.
-- Oracle VM hosting avoids Render cold start, but OS security updates, process restarts, firewall rules, and TLS renewal become operator responsibilities.
-- Global report cron does not auto-adjust for US daylight saving time.
+- Domestic generation starts at 08:20 Asia/Seoul. Target notification by 08:30 KST.
+- US generation starts at 08:50 America/New_York. Target notification by 09:00 Eastern.
+  The timer follows US daylight saving time automatically.
+- These are weekday schedules for normal market hours. Both allow ten minutes for report
+  generation and notification. While the VM is offline a missed slot is not replayed at boot.
+- Display the latest due market-local weekday slot in KST. The existing report time fields
+  remain compatible with old settings records. The installed timers govern actual delivery.
 
 Do not add external ping or cron services without explicit approval.
 
@@ -934,7 +918,7 @@ Implemented baseline:
 - report generation step timing
 - failure reason categories safe for UI
 - recent job visibility in Status page
-- latest GitHub Actions schedule guidance in Status page
+- latest report schedule guidance in Status page
 
 Do not add a separate worker, queue service, or external scheduler unless the user explicitly approves a new architecture.
 
@@ -1236,7 +1220,7 @@ Database:
 
 Scheduler:
 
-- GitHub Actions scheduled workflows
+- Oracle VM report timers and GitHub Actions weekly candidate refresh
 - no external cron/ping service
 
 ---
@@ -1254,7 +1238,7 @@ README must document:
 - Oracle Cloud Always Free backend deployment
 - Render rollback notes
 - GitHub Pages deployment
-- GitHub Actions scheduler setup
+- Oracle VM report timer setup and GitHub Actions candidate scheduler setup
 - manual report generation behavior
 - security scope
 - single-user limitation

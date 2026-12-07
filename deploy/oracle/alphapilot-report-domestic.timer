@@ -1,0 +1,10 @@
+[Unit]
+Description=AlphaPilot weekday domestic report before the Korean market opens
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:20:00 Asia/Seoul
+AccuracySec=1s
+Unit=alphapilot-report@domestic.service
+
+[Install]
+WantedBy=timers.target

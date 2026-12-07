@@ -1,8 +1,6 @@
 name: Generate Domestic Market Report
 
 on:
-  schedule:
-    - cron: "30 23 * * 0-4"
   workflow_dispatch:
 
 jobs:

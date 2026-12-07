@@ -227,15 +227,15 @@ def test_weekend_schedule_uses_only_matching_receipts_and_preserves_late_complet
     body = _read_schedule(repo, monkeypatch, "2026-11-22T01:00:00+09:00")
     domestic, global_ = body["scheduler"]["domestic"], body["scheduler"]["global"]
     assert domestic["status"] == "missing"
-    assert domestic["last_expected_at"] == "2026-11-20T08:30:00+09:00"
+    assert domestic["last_expected_at"] == "2026-11-20T08:20:00+09:00"
     assert domestic["latest_created_at"] == "2026-11-20T13:18:00+09:00"
     assert domestic["received_at"] is domestic["completed_at"] is None
-    assert global_["last_expected_at"] == "2026-11-20T22:30:00+09:00"
+    assert global_["last_expected_at"] == "2026-11-20T22:50:00+09:00"
     assert global_["status"] == "late_completed"
     assert global_["is_ok"] is False
     assert global_["received_at"] == "2026-11-21T06:26:13.123450+09:00"
     assert global_["completed_at"] == "2026-11-21T06:31:02+09:00"
-    assert global_["receipt_delay_minutes"] == 476
+    assert global_["receipt_delay_minutes"] == 456
 
 
 @pytest.mark.parametrize(
@@ -244,9 +244,9 @@ def test_weekend_schedule_uses_only_matching_receipts_and_preserves_late_complet
         ("queued", "08:37:00", "08:37:00", "queued"),
         ("running", "08:37:00", "08:40:00", "running"),
         ("failed", "08:37:00", "08:40:00", "failed"),
-        ("completed", "08:30:59", "08:39:00", "ok"),
-        ("completed", "08:31:00", "08:39:00", "late_completed"),
-        ("completed", "08:30:00", "14:30:01", "late_completed"),
+        ("completed", "08:20:59", "08:39:00", "ok"),
+        ("completed", "08:21:00", "08:39:00", "late_completed"),
+        ("completed", "08:20:00", "14:20:01", "late_completed"),
     ],
 )
 def test_schedule_lifecycle(monkeypatch, job_state, created, updated, expected):
@@ -269,13 +269,27 @@ def test_schedule_lifecycle(monkeypatch, job_state, created, updated, expected):
 
 def test_missing_receipt_grace_boundary_and_lookup_failure(monkeypatch):
     repo = InMemoryRepository()
-    at_cutoff = _read_schedule(repo, monkeypatch, "2026-11-20T14:30:00+09:00")
+    at_cutoff = _read_schedule(repo, monkeypatch, "2026-11-20T14:20:00+09:00")
     assert at_cutoff["scheduler"]["domestic"]["status"] == "pending"
 
     def broken(*_):
         raise RuntimeError("test database error")
 
     monkeypatch.setattr(repo, "latest_scheduled_job", broken)
-    after_cutoff = _read_schedule(repo, monkeypatch, "2026-11-20T14:30:01+09:00")
+    after_cutoff = _read_schedule(repo, monkeypatch, "2026-11-20T14:20:01+09:00")
     assert after_cutoff["scheduler"]["domestic"]["status"] == "unavailable"
     assert after_cutoff["database"]["status"] == "partial"
+
+
+@pytest.mark.parametrize(
+    "now, expected",
+    [
+        ("2027-03-15T21:49:59+09:00", "2027-03-12T22:50:00+09:00"),
+        ("2027-03-15T21:50:00+09:00", "2027-03-15T21:50:00+09:00"),
+        ("2027-11-08T22:49:59+09:00", "2027-11-05T21:50:00+09:00"),
+        ("2027-11-08T22:50:00+09:00", "2027-11-08T22:50:00+09:00"),
+    ],
+)
+def test_global_receipt_slot_follows_new_york_weekday_and_dst(monkeypatch, now, expected):
+    scheduler = _read_schedule(InMemoryRepository(), monkeypatch, now)["scheduler"]
+    assert scheduler["global"]["last_expected_at"] == expected

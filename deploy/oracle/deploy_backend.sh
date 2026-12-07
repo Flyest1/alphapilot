@@ -43,3 +43,4 @@ for attempt in $(seq 1 30); do
   sleep 1
 done
 systemctl status alphapilot-backend --no-pager
+bash "$APP_DIR/deploy/oracle/install_report_timers.sh"

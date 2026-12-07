@@ -63,11 +63,13 @@ def get_system_status(
     now = datetime.now(KST)
     scheduler = {}
     schedule_errors = []
-    for report_type, target_time, report in (
-        ("domestic", time(8, 30), domestic_report),
-        ("global", time(22, 30), global_report),
+    for report_type, market_zone, target_time, report in (
+        ("domestic", KST, time(8, 20), domestic_report),
+        ("global", ZoneInfo("America/New_York"), time(8, 50), global_report),
     ):
-        expected = _last_expected_weekday_run(now, target_time)
+        expected = _last_expected_weekday_run(now.astimezone(market_zone), target_time).astimezone(
+            KST
+        )
         job, error = _safe_database_call(
             lambda: repository.latest_scheduled_job(report_type, expected, now),
             f"latest_scheduled_{report_type}_job",
@@ -267,13 +269,13 @@ def _schedule_status(
         "completed_at": completed.astimezone(KST).isoformat() if completed else None,
         "receipt_delay_minutes": delay_minutes,
         "grace_hours": SCHEDULE_GRACE_HOURS,
-        "note": "GitHub Actions scheduled workflows are best-effort and can be delayed.",
+        "note": "Oracle VM systemd timer. Target notification time is 10 minutes after submission.",
         "is_ok": status == "ok",
     }
 
 
 def _last_expected_weekday_run(now: datetime, target_time: time) -> datetime:
-    candidate = datetime.combine(now.date(), target_time, tzinfo=KST)
+    candidate = datetime.combine(now.date(), target_time, tzinfo=now.tzinfo)
     if now < candidate:
         candidate -= timedelta(days=1)
     while candidate.weekday() >= 5:

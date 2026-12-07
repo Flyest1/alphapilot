@@ -62,8 +62,6 @@ export default function Settings() {
     }
     try {
       const saved = await api.settings.save({
-        domestic_report_time: settings.domestic_report_time,
-        global_report_time: settings.global_report_time,
         ai_provider: settings.ai_provider,
         ai_model: settings.ai_model,
         risk_profile: settings.risk_profile,
@@ -106,26 +104,16 @@ export default function Settings() {
       <header className="page-header">
         <div>
           <h1>설정</h1>
-          <p>리포트 생성 시간, AI 모델, 위험 성향을 관리합니다.</p>
+          <p>리포트 일정을 확인하고 AI 모델과 위험 성향을 관리합니다.</p>
         </div>
       </header>
       {status && <p className="notice">{status}</p>}
       <section className="panel">
         <form className="settings-form" onSubmit={save}>
-          <label>
-            국내 리포트 시간
-            <input
-              value={settings.domestic_report_time}
-              onChange={(event) => update("domestic_report_time", event.target.value)}
-            />
-          </label>
-          <label>
-            글로벌 리포트 시간
-            <input
-              value={settings.global_report_time}
-              onChange={(event) => update("global_report_time", event.target.value)}
-            />
-          </label>
+          <p>
+            국내 리포트는 평일 08:20(한국), 미국 리포트는 평일 08:50(뉴욕)에 생성을 시작합니다. 알림
+            목표는 개장 30분 전입니다.
+          </p>
           <label>
             AI 제공자
             <input
