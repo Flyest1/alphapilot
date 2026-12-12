@@ -193,6 +193,7 @@ Only these external services are allowed:
 ```text
 - OpenAI API                  (LLM)
 - Supabase                    (database, auth-disabled unless explicitly approved later)
+- Neon                        (PostgreSQL database replacing Supabase; user-approved 2026-12-12; backend connects with DATABASE_URL)
 - Render                      (legacy backend rollback hosting; paid tier upgrade pre-approved when a phase requires it)
 - Oracle Cloud Always Free    (backend hosting replacement for Render only; Supabase remains the database unless explicitly approved later)
 - Let's Encrypt               (TLS certificate issuance for the Oracle-hosted backend only)

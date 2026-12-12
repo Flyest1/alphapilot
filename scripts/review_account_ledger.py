@@ -3,7 +3,6 @@
 import argparse
 from datetime import date
 import json
-import os
 from pathlib import Path
 import sys
 
@@ -15,13 +14,11 @@ from pydantic import AwareDatetime, TypeAdapter  # noqa: E402
 
 def _repository():
     from dotenv import load_dotenv
-    from supabase import create_client
     from app.db.ledger_repository import LedgerRepository
+    from app.db.postgres_client import create_operating_client
 
     load_dotenv(ROOT / "backend/.env", override=False)
-    return LedgerRepository(
-        create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_ROLE_KEY"])
-    )
+    return LedgerRepository(create_operating_client())
 
 
 def main(argv=None):
