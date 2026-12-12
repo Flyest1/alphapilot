@@ -30,10 +30,21 @@ def _json_file(folder, name, value):
 
 def _operating_snapshot(account_id, expected_project):
     from dotenv import load_dotenv
-    from supabase import create_client
     from app.db.ledger_repository import LedgerRepository
+    from app.db.postgres_client import (
+        PostgresClient,
+        database_endpoint_label,
+    )
 
     load_dotenv(ROOT / "backend/.env", override=False)
+    dsn = (os.environ.get("DATABASE_URL") or "").strip()
+    if dsn:
+        # A direct PostgreSQL URL must name the expected endpoint (Neon endpoint id).
+        if not expected_project or database_endpoint_label(dsn) != expected_project:
+            raise ValueError("Explicit expected operating project required")
+        return LedgerRepository(PostgresClient(dsn)).read_review_snapshot(account_id)
+    from supabase import create_client
+
     url = os.environ["SUPABASE_URL"]
     parsed = urlparse(url)
     if (

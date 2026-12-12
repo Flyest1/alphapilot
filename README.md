@@ -139,7 +139,7 @@ npm install
 npm run dev
 ```
 
-Supabase 설정이 없으면 백엔드는 로컬 메모리 저장소로 실행됩니다. 실제 배포 환경에서는 Supabase 설정이 필요합니다.
+`DATABASE_URL`과 Supabase 설정이 모두 없으면 백엔드는 로컬 메모리 저장소로 실행됩니다. 실제 배포 환경에서는 `DATABASE_URL`(Neon PostgreSQL)이 필요합니다.
 
 로컬 프론트엔드 포트를 바꿔 실행할 때는 백엔드 `FRONTEND_ORIGIN`에 해당 origin을 쉼표로 추가하세요.
 예: `FRONTEND_ORIGIN=http://localhost:5173,http://127.0.0.1:5175`
@@ -152,6 +152,10 @@ Oracle VM, Render 롤백 환경, 또는 로컬 `backend/.env`에 설정합니다
 APP_ENV=development
 FRONTEND_ORIGIN=http://localhost:5173,http://127.0.0.1:5173
 
+# Neon PostgreSQL 연결 문자열. 설정하면 Supabase 대신 이 DB를 사용합니다.
+DATABASE_URL=postgresql://user:password@your-endpoint-pooler.region.aws.neon.tech/neondb?sslmode=require
+
+# DATABASE_URL이 비어 있을 때만 쓰는 기존 Supabase 설정
 SUPABASE_URL=https://your-project.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
 SUPABASE_ANON_KEY=your-anon-key
@@ -203,7 +207,18 @@ HTTP로만 연결하면 브라우저 mixed-content 정책 때문에 API 호출�
 
 주의: `localStorage` 저장 방식은 개인용 MVP 편의 기능입니다. XSS에 취약할 수 있으므로 다중 사용자 또는 공개 서비스 수준의 인증으로 간주하지 마세요.
 
-## Supabase 설정
+## Neon 데이터베이스
+
+2026-12-12부터 운영 DB를 Supabase에서 Neon PostgreSQL로 옮깁니다. 백엔드는 `DATABASE_URL`이 있으면
+`psycopg`로 Neon에 직접 접속하고, 기존 `supabase-py`와 같은 `table()`·`rpc()` 호출을
+`backend/app/db/postgres_client.py`가 SQL로 바꿔 실행합니다. 스키마는 아래 migration 파일을 그대로 씁니다.
+Neon에는 Supabase의 `postgres` 대신 `neondb_owner` 역할이 있으므로, migration의
+`ALTER DEFAULT PRIVILEGES FOR ROLE postgres`는 `FOR ROLE neondb_owner`로 바꿔 적용합니다.
+`anon`, `authenticated`, `service_role` 역할은 로그인할 수 없는 역할로 먼저 만들어 둡니다.
+계좌 원장 스크립트(`scripts/*_account_ledger.py`, `scripts/import_account_statement.py`)도
+`DATABASE_URL`을 우선 사용합니다.
+
+## Supabase 설정 (기존)
 
 운영 백엔드 배포 전에 `backend/app/db/migrations/031_portfolio_overview_inputs.sql`을 적용합니다.
 대시보드는 이 읽기 전용 함수로 설정, 보유 자산, 최신 리포트 요약을 한 번에 조회합니다.

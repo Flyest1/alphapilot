@@ -1,6 +1,7 @@
 fastapi
 uvicorn
 supabase
+psycopg[binary]>=3.2,<4
 openai
 pandas
 numpy

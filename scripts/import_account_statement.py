@@ -8,7 +8,6 @@ adapter has only synthetic fixtures and does not claim actual Toss CSV support.
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import sys
 
@@ -25,14 +24,12 @@ from app.services.ledger.statement import MAX_DOCUMENT_BYTES, normalize_statemen
 def _repository():
     # Import and read credentials only after explicit --persist.
     from dotenv import load_dotenv
-    from supabase import create_client
 
     from app.db.ledger_repository import LedgerRepository
+    from app.db.postgres_client import create_operating_client
 
     load_dotenv(ROOT / "backend/.env", override=False)
-    return LedgerRepository(
-        create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_ROLE_KEY"])
-    )
+    return LedgerRepository(create_operating_client())
 
 
 def _bounded_read(path):

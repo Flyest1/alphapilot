@@ -11,7 +11,13 @@ from uuid import uuid4
 from httpx import ConnectError, ConnectTimeout, PoolTimeout, TransportError
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
-from app.config import EnvironmentSettings, get_environment_settings, is_supabase_configured
+from app.config import (
+    EnvironmentSettings,
+    get_environment_settings,
+    is_postgres_configured,
+    is_supabase_configured,
+)
+from app.db.postgres_client import PostgresClient, PostgresConnectionError
 from app.utils.logging import log_external_failure
 from app.utils.datetime import parse_iso_datetime, utc_now_iso
 
@@ -1293,6 +1299,14 @@ def _is_retryable_supabase_error(exc: BaseException) -> bool:
     return isinstance(exc, (ConnectionError, TimeoutError, TransportError))
 
 
+def _is_sent_request_error(exc: BaseException) -> bool:
+    if isinstance(exc, PostgresConnectionError):
+        return exc.sent
+    if isinstance(exc, TransportError):
+        return not isinstance(exc, _UNSENT_REQUEST_ERRORS)
+    return False
+
+
 def _builder_http_method(builder: Any) -> str:
     return str(getattr(getattr(builder, "request", None), "http_method", "GET")).upper()
 
@@ -1315,6 +1329,8 @@ def _touched(data: dict[str, Any]) -> dict[str, Any]:
 class SupabaseRepository:
     def __init__(self, env: EnvironmentSettings | None = None, client: Any | None = None) -> None:
         current_env = env or get_environment_settings()
+        if client is None and is_postgres_configured(current_env):
+            client = PostgresClient(str(current_env.database_url))
         if client is None:
             from supabase import create_client
 
@@ -1336,11 +1352,11 @@ class SupabaseRepository:
         try:
             with self._execute_lock:
                 return builder.execute()
-        except TransportError as exc:
+        except (TransportError, PostgresConnectionError) as exc:
             # A read timeout or dropped connection after an INSERT/RPC may already have
             # committed; retrying would duplicate reports, strategies, jobs or ledger rows.
-            if _builder_http_method(builder) not in _IDEMPOTENT_HTTP_METHODS and not isinstance(
-                exc, _UNSENT_REQUEST_ERRORS
+            if _builder_http_method(builder) not in _IDEMPOTENT_HTTP_METHODS and (
+                _is_sent_request_error(exc)
             ):
                 setattr(exc, _NON_RETRYABLE_ATTRIBUTE, True)
             raise

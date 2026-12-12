@@ -70,20 +70,21 @@ function Stop-StartedBackend {
 
 if (-not (Test-Path $envFile)) {
     Write-Host "Missing backend\.env."
-    Write-Host "Create backend\.env and fill Supabase, API_ACCESS_TOKEN, and Toss Invest values first."
+    Write-Host "Create backend\.env and fill DATABASE_URL (or Supabase), API_ACCESS_TOKEN, and Toss Invest values first."
     exit 1
 }
 
 Write-Host "Checking backend\.env..."
 $envValues = Read-DotEnv -Path $envFile
 $requiredKeys = @(
-    "SUPABASE_URL",
-    "SUPABASE_SERVICE_ROLE_KEY",
-    "SUPABASE_ANON_KEY",
     "API_ACCESS_TOKEN",
     "TOSS_INVEST_CLIENT_ID",
     "TOSS_INVEST_CLIENT_SECRET"
 )
+# DATABASE_URL (Neon) replaces the Supabase keys when it is set.
+if (-not $envValues.ContainsKey("DATABASE_URL") -or [string]::IsNullOrWhiteSpace($envValues["DATABASE_URL"])) {
+    $requiredKeys = @("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY") + $requiredKeys
+}
 
 $missing = @()
 foreach ($key in $requiredKeys) {

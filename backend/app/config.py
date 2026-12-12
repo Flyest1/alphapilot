@@ -68,6 +68,8 @@ class EnvironmentSettings(BaseModel):
     frontend_origin: str | None
     market_data_provider_kr: str | None
     market_data_provider_us: str | None
+    # Direct PostgreSQL connection (for example Neon). Takes precedence over Supabase.
+    database_url: str | None = None
     telegram_bot_token: str | None
     telegram_chat_id: str | None
     toss_invest_client_id: str | None
@@ -108,6 +110,7 @@ def get_environment_settings() -> EnvironmentSettings:
         frontend_origin=_clean(os.getenv("FRONTEND_ORIGIN")),
         market_data_provider_kr=_clean(os.getenv("MARKET_DATA_PROVIDER_KR")),
         market_data_provider_us=_clean(os.getenv("MARKET_DATA_PROVIDER_US")),
+        database_url=_clean(os.getenv("DATABASE_URL")),
         telegram_bot_token=_clean(os.getenv("TELEGRAM_BOT_TOKEN")),
         telegram_chat_id=_clean(os.getenv("TELEGRAM_CHAT_ID")),
         toss_invest_client_id=_clean(os.getenv("TOSS_INVEST_CLIENT_ID")),
@@ -190,8 +193,16 @@ def resolve_application_settings(
     return Settings.model_validate(values)
 
 
-def is_supabase_configured(env: EnvironmentSettings | None = None) -> bool:
+def is_postgres_configured(env: EnvironmentSettings | None = None) -> bool:
     current = env or get_environment_settings()
+    return not _is_placeholder(current.database_url)
+
+
+def is_supabase_configured(env: EnvironmentSettings | None = None) -> bool:
+    """True when a persistent database is configured (direct PostgreSQL or Supabase)."""
+    current = env or get_environment_settings()
+    if is_postgres_configured(current):
+        return True
     return not (
         _is_placeholder(current.supabase_url) or _is_placeholder(current.supabase_service_role_key)
     )
